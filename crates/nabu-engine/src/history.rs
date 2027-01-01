@@ -1,7 +1,7 @@
 //! One file per batch of changes. It starts with every step, and each result is added at once.
 
 use std::fs::{self, File};
-use std::io::{self, Read, Write};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -248,7 +248,7 @@ impl Engine {
         let path = self.file_of(id);
         let mut file = File::options()
             .read(true)
-            .append(true)
+            .write(true)
             .open(path)
             .map_err(|e| match e.kind() {
                 io::ErrorKind::NotFound => problem(id, "there is no such batch"),
@@ -262,7 +262,9 @@ impl Engine {
         let batch = Batch::read(id, &text).ok_or_else(|| problem(id, "the file is damaged"))?;
         if !text.ends_with('\n') {
             let whole = text.rfind('\n').map_or(0, |at| at + 1);
-            file.set_len(whole as u64).map_err(|e| problem(id, e))?;
+            file.set_len(whole as u64)
+                .and_then(|()| file.seek(SeekFrom::Start(whole as u64)))
+                .map_err(|e| problem(id, e))?;
         }
         Ok((Journal::new(file, id.to_string()), batch))
     }

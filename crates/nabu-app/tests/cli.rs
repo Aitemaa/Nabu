@@ -36,8 +36,11 @@ fn from_the_command_line() {
     let home = tempfile::tempdir().unwrap();
     let home = home.path();
     let run = |args: &[&str]| nabu(home, args, "");
-    for name in ["a10.txt", "a2.txt", ".secret"] {
+    for name in ["a10.txt", "a2.txt"] {
         fs::write(home.join(name), name).unwrap();
+    }
+    if cfg!(unix) {
+        fs::write(home.join(".secret"), "").unwrap();
     }
 
     let (code, out, _) = run(&["list", "--json"]);
