@@ -235,7 +235,7 @@ mod system {
                 let label = String::from_utf16_lossy(&label[..length]);
                 let letter = &root[..2];
                 let name = if has_label && !label.is_empty() {
-                    format!("{label} ({letter})")
+                    format!("{letter} {label}")
                 } else {
                     letter.to_string()
                 };
