@@ -115,6 +115,15 @@ mod tests {
             fs::create_dir_all(path.parent().unwrap()).unwrap();
             fs::write(path, "x").unwrap();
         }
+        #[cfg(windows)]
+        assert!(
+            std::process::Command::new("attrib")
+                .arg("+h")
+                .arg(root.path().join(".secret"))
+                .status()
+                .unwrap()
+                .success()
+        );
         let find = |text: &str, hidden| {
             let mut all = Vec::new();
             walk(root.path(), text, hidden, |found, _, _| {
