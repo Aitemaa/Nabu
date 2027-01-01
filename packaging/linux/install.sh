@@ -20,6 +20,7 @@ mkdir -p "$BIN_DIR" "$APP_DIR" "$ICON_DIR"
 install -Dm755 "$BIN_SRC" "$BIN_DIR/nabu"
 install -Dm644 "$ROOT_DIR/packaging/linux/nabu.desktop" "$APP_DIR/nabu.desktop"
 install -Dm644 "$ROOT_DIR/assets/icon.svg" "$ICON_DIR/nabu.svg"
+sed -i "s|^Exec=nabu |Exec=\"$BIN_DIR/nabu\" |" "$APP_DIR/nabu.desktop"
 
 if command -v update-desktop-database >/dev/null 2>&1; then
     update-desktop-database "$APP_DIR" >/dev/null 2>&1 || true

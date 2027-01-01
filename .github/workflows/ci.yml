@@ -38,6 +38,11 @@ jobs:
           tree=$(cargo tree --workspace -e normal,build --prefix none --format '{p}')
           bad=$(echo "$tree" | grep -E '^(cc|cmake|pkg-config|wayland-sys|webview2|wry|tauri|winit|wgpu) ' || true)
           if [ -n "$bad" ]; then echo "::error::Forbidden dependencies: $bad"; exit 1; fi
+      - name: Check the scripts and the licenses
+        if: runner.os == 'Linux'
+        run: |
+          shellcheck scripts/*.sh packaging/linux/*.sh
+          scripts/licenses.py --check
       - name: Release build without a system C library
         run: |
           if [ "$RUNNER_OS" = Linux ]; then export RUSTFLAGS="-C target-feature=+crt-static"; fi
