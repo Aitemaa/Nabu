@@ -99,7 +99,7 @@ impl Agent {
         if approved {
             let guard = Guard::load(&self.folders)?;
             self.proposals
-                .approve(id, &self.engine, &guard, &mut steps(watch))?;
+                .approve(id, &[], &self.engine, &guard, &mut steps(watch))?;
         } else {
             self.proposals.decline(id)?;
         }
@@ -136,8 +136,8 @@ impl Agent {
             "status": "waiting",
             "id": id,
             "next": format!(
-                "Nothing was changed yet. Ask the user to run `nabu approve {id}` in a terminal, \
-                 then call check_proposal."
+                "Nothing was changed yet. Ask the user to look at Proposals in Nabu, or to run \
+                 `nabu approve {id}` in a terminal, then call check_proposal."
             ),
         });
         add_steps(&mut data, proposal.what.steps());
@@ -192,6 +192,11 @@ fn report(mut data: Value, done: &Outcome, status: &str) -> Value {
     if !done.problems.is_empty() {
         data["status"] = format!("partly_{status}").into();
         data["problems"] = done.problems.clone().into();
+    }
+    if done.left_out > 0 {
+        data["left_out"] = done.left_out.into();
+        data["next"] =
+            "The user took some of the steps out. Look at the folder before going on.".into();
     }
     data
 }

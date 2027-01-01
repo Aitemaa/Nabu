@@ -1,4 +1,4 @@
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::path::PathBuf;
 
 use nabu_agent::Level;
@@ -8,6 +8,8 @@ use nabu_engine::Conflict;
 pub enum Command {
     Help,
     Version,
+    /// Opens the window, at a folder or a file.
+    Open(Option<PathBuf>),
     List {
         folder: PathBuf,
         all: bool,
@@ -47,7 +49,13 @@ pub fn parse(given: Vec<OsString>) -> Result<Command, String> {
         Some("--mcp") if given.len() == 1 => return Ok(Command::Mcp),
         Some("--mcp") => return Err("--mcp takes nothing else".into()),
         Some("--tool") => return tool(given),
+        None if given.is_empty() => return Ok(Command::Open(None)),
         _ => {}
+    }
+    if let [path] = &given[..]
+        && is_path(path)
+    {
+        return Ok(Command::Open(Some(path.into())));
     }
     let mut options = Options::default();
     let mut level = None;
@@ -79,7 +87,12 @@ pub fn parse(given: Vec<OsString>) -> Result<Command, String> {
                     Some("skip") => Conflict::Skip,
                     Some("keep-both") => Conflict::KeepBoth,
                     Some("replace") => Conflict::Replace,
-                    _ => return Err("--conflict needs stop, skip, keep-both or replace".into()),
+                    Some("merge") => Conflict::Merge,
+                    _ => {
+                        return Err(
+                            "--conflict needs stop, skip, keep-both, replace or merge".into()
+                        );
+                    }
                 });
             }
             "--level" => {
@@ -104,7 +117,7 @@ pub fn parse(given: Vec<OsString>) -> Result<Command, String> {
         "move" | "copy" => &["--dry-run", "--conflict"],
         "apply" => &["--dry-run", "--conflict", "--yes", "-y"],
         "history" => &["--json"],
-        "undo" | "unshare" | "approve" => &[],
+        "open" | "undo" | "unshare" | "approve" => &[],
         "share" => &["--level"],
         _ => return Err(format!("unknown command {name}")),
     };
@@ -116,7 +129,7 @@ pub fn parse(given: Vec<OsString>) -> Result<Command, String> {
         return Err("a path is empty".into());
     }
     let most = match name.as_str() {
-        "list" | "apply" | "undo" | "share" | "unshare" | "approve" => 1,
+        "open" | "list" | "apply" | "undo" | "share" | "unshare" | "approve" => 1,
         "history" => 0,
         _ => usize::MAX,
     };
@@ -124,6 +137,7 @@ pub fn parse(given: Vec<OsString>) -> Result<Command, String> {
         return Err(format!("too many arguments after {name}"));
     }
     Ok(match name.as_str() {
+        "open" => Command::Open(paths.pop()),
         "list" => Command::List {
             folder: paths.pop().unwrap_or_else(|| ".".into()),
             all,
@@ -152,6 +166,13 @@ pub fn parse(given: Vec<OsString>) -> Result<Command, String> {
             }
         }
     })
+}
+
+/// Whether a lone argument is a place to open and not a misspelled command.
+fn is_path(given: &OsStr) -> bool {
+    let text = given.to_string_lossy();
+    !text.starts_with('-')
+        && (text.contains(std::path::is_separator) || text == "." || text == "..")
 }
 
 /// `--tool [name] [json | -] [-o picture.jpg]`
@@ -206,6 +227,11 @@ mod tests {
         );
         assert_eq!(run("apply -"), Ok(Command::Apply(None, Options::default())));
         assert_eq!(run("undo"), Ok(Command::Undo(None)));
+        assert_eq!(run(""), Ok(Command::Open(None)));
+        assert_eq!(run("open"), Ok(Command::Open(None)));
+        assert_eq!(run("open a"), Ok(Command::Open(Some("a".into()))));
+        assert_eq!(run("./list"), Ok(Command::Open(Some("./list".into()))));
+        assert_eq!(run(".."), Ok(Command::Open(Some("..".into()))));
         assert_eq!(run("share"), Ok(Command::Share(None, Level::Ask)));
         assert_eq!(
             run("share a --level auto"),
@@ -225,8 +251,11 @@ mod tests {
     #[test]
     fn mistakes() {
         for line in [
-            "",
             "fly",
+            "open a b",
+            "open --all",
+            "./a ./b",
+            "--",
             "move a",
             "trash",
             "list a b",

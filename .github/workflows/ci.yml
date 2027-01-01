@@ -47,3 +47,25 @@ jobs:
           size=$(stat -c %s target/$TARGET/release/nabu$([ "$RUNNER_OS" = Windows ] && echo .exe))
           echo "nabu is $size bytes"
           if [ "$size" -gt $((5 * 1024 * 1024)) ]; then echo "::error::nabu is over 5 MiB"; exit 1; fi
+      - name: Use the window on a screenless desktop
+        if: runner.os == 'Linux'
+        run: |
+          RUSTFLAGS="-C target-feature=+crt-static" \
+            cargo build --release --locked -p nabu-app --target "$TARGET" --example mouse
+          mkdir -m 777 pictures
+          docker run --rm -v "$PWD/target/$TARGET/release/nabu:/nabu:ro" \
+            -v "$PWD/target/$TARGET/release/examples/mouse:/mouse:ro" \
+            -v "$PWD/scripts:/scripts:ro" -v "$PWD/pictures:/pictures" debian:12 bash -c '
+              set -e
+              export DEBIAN_FRONTEND=noninteractive
+              apt-get update -qq
+              apt-get install -y -qq --no-install-recommends jq sway grim wtype wl-clipboard > /dev/null
+              useradd -m user
+              su user -c "HOME=\$(mktemp -d) /scripts/test-window.sh /nabu /mouse /pictures"'
+      - name: Use the window on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./scripts/test-window.ps1 "./target/$env:TARGET/release/nabu.exe" ./pictures
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with: { name: "pictures-${{ runner.os }}", path: pictures, if-no-files-found: ignore }

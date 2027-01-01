@@ -2,14 +2,48 @@
 
 **Nabu Files** (`nabu`) is a native file manager for **Windows 10/11** and **Linux (Wayland)**, made for people and AI agents. It is part of the **K · A · R · E · L · I · G · N · A · T · I · U · S** suite.
 
-**Status:** early. The engine, the command line and the agent server work. The window comes next, see the [PRD](docs/PRD.md).
+![The window of Nabu Files](docs/window.png)
+
+**Status:** early. The window, the command line and the agent server work. There is no release yet, so you build it yourself. Plans and known gaps are in the [PRD](docs/PRD.md).
 
 - **See it first:** `--dry-run` shows the exact steps.
 - **Nothing is overwritten or deleted for good:** replaced and trashed files go to the system trash.
 - **Undo:** every change is kept in a history and can be put back later, also after a restart.
 - **Agents are guests:** they reach only the folders you share, and ask before they change something.
 
-## Use
+## Window
+
+```sh
+nabu                          # your home folder
+nabu ~/Downloads              # a file opens its folder, with the file selected
+nabu open Downloads           # the same, for paths without a slash
+```
+
+Just type to filter the folder. Tabs, two folders next to each other, a grid with pictures, copy and paste or drag to other apps, and renaming many files at once are all there.
+
+| Key | What it does |
+| :--- | :--- |
+| Type, `Ctrl+F` | Filter this folder, search below it |
+| `Enter`, `Backspace` | Open, folder above |
+| `F2`, `Delete`, `Ctrl+Shift+N` | Rename, move to trash, new folder |
+| `Ctrl+Z` | Undo the last change |
+| `F3`, `Ctrl+T` | Two folders, new tab |
+| `Ctrl+1`, `Ctrl+2`, `Ctrl+H` | List, grid, hidden files |
+| `F1` | All keys |
+
+**Proposals** shows what agents want to change. Leave out single steps, then apply the rest. **History** shows every batch, who made it, and puts it back.
+
+## Install
+
+On Linux this builds Nabu, and puts the program, the menu entry and the icon in your home folder:
+
+```sh
+packaging/linux/install.sh
+```
+
+Arch has [packaging/arch/PKGBUILD](packaging/arch/PKGBUILD). On Windows, [packaging/windows/nabu.iss](packaging/windows/nabu.iss) makes the installer with Inno Setup 6.
+
+## Command line
 
 ```sh
 nabu list ~/Downloads
@@ -20,7 +54,7 @@ nabu history
 nabu undo
 ```
 
-When a name is taken, Nabu stops. `--conflict skip`, `keep-both` or `replace` changes that.
+When a name is taken, Nabu stops. `--conflict skip`, `keep-both`, `replace` or `merge` (folders) changes that.
 
 Scripts can run many changes as one batch:
 
@@ -62,7 +96,7 @@ Then ask for something like "sort my downloads by type" or "which files take the
 | `--level ask` (default) | Look, and propose changes that wait for your approval |
 | `--level auto` | Look, and make changes at once. You can undo them |
 
-- **Approving:** the agent app shows the question, or you run `nabu approve` in a terminal to see every step. Nothing but the steps shown happens.
+- **Approving:** the agent app shows the question, or you decide under Proposals in the window or with `nabu approve` in a terminal, where you see every step. Nothing but the steps shown happens.
 - **Private:** hidden files, `.env`, keys and password stores in shared folders stay invisible, and links do not lead out.
 - **Afterwards:** `nabu history` shows what each agent did, `nabu undo` puts it back, and `nabu unshare` ends the access.
 - What an agent reads goes to the company that runs its AI model. An agent that also has a shell can go around Nabu.
@@ -77,6 +111,7 @@ Then ask for something like "sort my downloads by type" or "which files take the
 | `propose_changes` | Moves, copies, trashes and creates folders as one batch |
 | `check_proposal` | Whether you approved |
 | `undo` | Puts back a batch that an agent made |
+| `get_selection` | What you have open and selected in the window, when that folder is shared |
 
 Scripts can call them too: `nabu --tool` lists them, and `nabu --tool disk_usage '{"path": "/home/k/Downloads"}'` runs one.
 
@@ -95,6 +130,8 @@ cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
 ```
 
+`scripts/test-window.sh` opens the real window on a screenless desktop and uses it with keys, mouse and clipboard.
+
 Release build for Linux, with the C library included:
 
 ```sh
@@ -105,8 +142,9 @@ RUSTFLAGS="-C target-feature=+crt-static" cargo build --release -p nabu-app --ta
 | :--- | :--- |
 | `nabu-engine` | Plans, disk changes, trash, history, undo |
 | `nabu-agent` | Shared folders, approvals, agent tools, MCP |
-| `nabu-app` | The `nabu` program |
+| `nabu-ui` | What the window shows and how it reacts |
+| `nabu-app` | The `nabu` program: command line, window on Wayland and Windows |
 
 ## License
 
-[MIT](LICENSE)
+[MIT](LICENSE). The Archivo fonts in the window are under the [SIL Open Font License](assets/fonts/OFL.txt).

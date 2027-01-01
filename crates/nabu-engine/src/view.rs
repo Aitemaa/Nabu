@@ -139,6 +139,14 @@ impl View {
         });
     }
 
+    pub fn changes_inside(&self, folder: &Path) -> bool {
+        let folder = key(folder);
+        let folder = Path::new(&folder);
+        self.changes
+            .iter()
+            .any(|change| inside(Path::new(&change.key), folder))
+    }
+
     /// Whether `known_folder` was called for this path, and nothing happened to it since.
     pub fn is_known_folder(&self, path: &Path) -> bool {
         self.known

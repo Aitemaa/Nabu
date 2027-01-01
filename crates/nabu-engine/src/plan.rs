@@ -1,5 +1,7 @@
+use std::ffi::OsString;
 use std::fmt;
 use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -63,6 +65,8 @@ pub enum Conflict {
     KeepBoth,
     /// Moves the existing file or folder to the trash first.
     Replace,
+    /// Puts folders with the same name together, and keeps both files.
+    Merge,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -123,7 +127,7 @@ impl Engine {
         };
         for (i, op) in plan.ops.iter().enumerate() {
             draft.op = i;
-            if let Err(error) = draft.add(op) {
+            if let Err(error) = draft.add(op, true) {
                 draft.out.problems.push(Problem { op: i, error });
             }
         }
@@ -140,7 +144,8 @@ impl Engine {
 }
 
 impl Draft<'_> {
-    fn add(&mut self, op: &Op) -> Result<(), Error> {
+    /// `asked` is false for what is inside a folder that is being merged.
+    fn add(&mut self, op: &Op, asked: bool) -> Result<(), Error> {
         match op {
             Op::Mkdir { path } => {
                 let path = self.view.resolve(path)?;
@@ -164,6 +169,13 @@ impl Draft<'_> {
                     return Ok(());
                 }
                 self.engine.check_movable(&from)?;
+                if let Some(names) = self.merging(&from, &to, kind, asked)? {
+                    for name in names {
+                        let (from, to) = (from.join(&name), to.join(name));
+                        self.add(&Op::Move { from, to }, false)?;
+                    }
+                    return self.trash(from);
+                }
                 let Some(to) = self.target(&from, to, kind, true)? else {
                     return Ok(());
                 };
@@ -177,6 +189,13 @@ impl Draft<'_> {
                 if kind == Kind::Special {
                     return Err(Error::new(from, Why::Special));
                 }
+                if let Some(names) = self.merging(&from, &to, kind, asked)? {
+                    for name in names {
+                        let (from, to) = (from.join(&name), to.join(name));
+                        self.add(&Op::Copy { from, to }, false)?;
+                    }
+                    return Ok(());
+                }
                 let Some(to) = self.target(&from, to, kind, false)? else {
                     return Ok(());
                 };
@@ -185,6 +204,39 @@ impl Draft<'_> {
                 Ok(())
             }
         }
+    }
+
+    /// What is in `from`, when it is a folder that goes into the one at `to`.
+    fn merging(
+        &mut self,
+        from: &Path,
+        to: &Path,
+        kind: Kind,
+        asked: bool,
+    ) -> Result<Option<Vec<OsString>>, Error> {
+        if self.conflict != Conflict::Merge
+            || kind != Kind::Folder
+            || inside(from, to)
+            || inside(to, from)
+            || (asked && self.view.changes_inside(from))
+        {
+            return Ok(None);
+        }
+        let there = self.view.find(to)?;
+        if there.is_none_or(|found| found.kind != Kind::Folder) {
+            return Ok(None);
+        }
+        let Some(now) = self.view.find(from)?.and_then(|found| found.now) else {
+            return Ok(None);
+        };
+        let mut names = fs::read_dir(&now)
+            .and_then(|all| {
+                all.map(|e| Ok(e?.file_name()))
+                    .collect::<io::Result<Vec<_>>>()
+            })
+            .map_err(|e| Error::io(from, e))?;
+        names.sort();
+        Ok(Some(names))
     }
 
     /// The path to use as the new one, or `None` to leave this item alone.
@@ -210,7 +262,7 @@ impl Draft<'_> {
                 self.note(from, "was skipped, because the new name is taken");
                 Ok(None)
             }
-            Conflict::KeepBoth => {
+            Conflict::KeepBoth | Conflict::Merge => {
                 let name = to.file_name().unwrap_or_default();
                 for n in 2.. {
                     let free = to.with_file_name(names::numbered(name, kind == Kind::Folder, n));

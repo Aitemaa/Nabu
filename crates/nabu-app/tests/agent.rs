@@ -185,7 +185,7 @@ fn changes_wait_for_the_user() {
     let home = Home::new("ask");
     let mut client = Client::with_handshake(&home, json!({"elicitation": {}}));
     let tools = client.request("tools/list", json!({}));
-    assert_eq!(tools["result"]["tools"].as_array().unwrap().len(), 8);
+    assert_eq!(tools["result"]["tools"].as_array().unwrap().len(), 9);
 
     let plan = home.plan(&[home.mv("in/a.txt", "in/texts/a.txt")]);
     let call = client.start_tool("propose_changes", plan.clone());

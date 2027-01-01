@@ -1,0 +1,9 @@
+// Nabu Files: Niri window rule
+// Include in ~/.config/niri/config.kdl
+
+window-rule {
+    match app-id=r#"^nabu$"#
+    open-floating true
+    default-column-width { fixed 1040; }
+    default-window-height { fixed 680; }
+}

@@ -240,6 +240,53 @@ fn taken_names() {
 }
 
 #[test]
+fn folders_are_merged() {
+    let b = Disk::new();
+    b.write("new/photos/a.jpg", "new a");
+    b.write("new/photos/b.jpg", "b");
+    b.write("new/photos/trip/c.jpg", "c");
+    b.write("new/photos/other/d.jpg", "d");
+    b.write("photos/a.jpg", "old a");
+    b.write("photos/trip/e.jpg", "e");
+    let before = b.all();
+
+    let report = b.apply(Conflict::Merge, vec![b.cp("new/photos", "photos")]);
+    assert!(report.failed.is_none());
+    for (path, text) in [
+        ("photos/a.jpg", "old a"),
+        ("photos/a (2).jpg", "new a"),
+        ("photos/b.jpg", "b"),
+        ("photos/trip/c.jpg", "c"),
+        ("photos/trip/e.jpg", "e"),
+        ("photos/other/d.jpg", "d"),
+        ("new/photos/a.jpg", "new a"),
+    ] {
+        assert_eq!(b.read(path).as_deref(), Some(text), "{path}");
+    }
+    assert!(b.undo(&report.id).is_empty());
+    assert_eq!(b.all(), before);
+
+    let report = b.apply(Conflict::Merge, vec![b.mv("new/photos", "photos")]);
+    assert!(!b.there("new/photos"));
+    assert_eq!(b.read("photos/trip/c.jpg").as_deref(), Some("c"));
+    assert!(b.undo(&report.id).is_empty());
+    assert_eq!(b.all(), before);
+
+    let filled = vec![
+        b.mv("photos/a.jpg", "new/photos/x.jpg"),
+        b.mv("new/photos", "photos"),
+    ];
+    let prepared = b.prepare(Conflict::Merge, filled);
+    assert_eq!(prepared.problems.len(), 0);
+    assert!(
+        prepared
+            .steps
+            .iter()
+            .all(|s| !matches!(s, Op::Trash { .. }))
+    );
+}
+
+#[test]
 fn bad_plans_are_refused() {
     let disk = Disk::new();
     disk.write("a/b.txt", "b");

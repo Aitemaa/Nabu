@@ -74,7 +74,7 @@ Preparing a plan turns it into exact steps without changing the disk:
 - Each operation sees the result of the ones before it, so swaps and chains work.
 - Missing parent folders become their own steps.
 - Links in parent folders are resolved, so the steps show the real location.
-- `on_conflict` is `stop`, `skip`, `keep_both` (adds a number) or `replace` (moves the old item to the trash as its own step).
+- `on_conflict` is `stop`, `skip`, `keep_both` (adds a number), `replace` (moves the old item to the trash as its own step) or `merge` (puts two folders together, where files with the same name get a number).
 - One problem anywhere stops the whole plan before it starts.
 
 Refused: full paths missing, `..`, a folder into itself, names the system does not allow, copying devices and pipes, and moving or trashing the home folder, system folders, the trash or Nabu's own history.
@@ -113,7 +113,7 @@ Refused: full paths missing, `..`, a folder into itself, names the system does n
 | `propose_changes` | Prepares a plan, and applies it after approval |
 | `check_proposal` | Whether the user approved a plan that was waiting |
 | `undo` | Puts back a batch an agent made, with the same approval as a change |
-| `get_selection` (M3) | The folder and items open in the window |
+| `get_selection` | The folder and items open in the window, when the folder is shared |
 
 It speaks the revision of 2026-07-28, which has no handshake, and the older ones from 2024-11-05 on.
 
@@ -128,9 +128,9 @@ No folder is shared at first. The user shares folders in the window or with `nab
 | Auto | Look, and apply changes that can be undone |
 
 - The closest shared folder decides. A plan that touches several gets the strictest level of them, and copying from a folder needs only Read.
-- The question goes through the agent app when it can ask, otherwise the user runs `nabu approve` in a terminal. Without a terminal that command refuses.
-- Apps may show only the first lines of a question. The first one therefore has the totals, trashing first, and the place. Plans that are too long to list even by folder can only be approved in a terminal.
-- Approval covers the exact steps, and nothing else. If the files changed so that the steps would differ, nothing happens.
+- The question goes through the agent app when it can ask, otherwise the proposal waits in the window and for `nabu approve` in a terminal. Without a terminal that command refuses.
+- Apps may show only the first lines of a question. The first one therefore has the totals, trashing first, and the place. Plans that are too long to list even by folder can only be approved in the window or a terminal.
+- Approval covers the exact steps, and nothing else. In the window, steps can be left out, together with those that need them. The agent is told which. If the files changed so that the steps would differ, nothing happens.
 - A proposal is forgotten after a day, and 20 can wait at once.
 - A link is followed only to places that are shared. Writing through a link that the same plan moves is refused.
 - A shared folder itself cannot be moved or trashed by agents, and neither can Nabu's own folders.
@@ -151,6 +151,9 @@ No folder is shared at first. The user shares folders in the window or with `nab
 - Copy, cut, paste and drag, also with other apps. Progress, conflicts, batch rename with preview, and undo.
 - **Plans:** a proposed plan opens as a list of old and new locations grouped by folder, with **Apply** and **Dismiss**. Single steps can be left out.
 - **History:** every batch, who made it, and **Undo**.
+- `nabu` opens it, and `nabu <path>` or `nabu open <path>` opens it there. A file opens its folder with the file selected.
+- What is open and selected is written down for `get_selection`, and removed when the window closes.
+- `nabu` is one program for the window, the command line and agents. On Windows it leaves its console when it opens the window.
 - Pictures open in Iris and text in Klio when installed, otherwise in the system's app.
 
 ## 8. Architecture
@@ -159,8 +162,8 @@ No folder is shared at first. The user shares folders in the window or with `nab
 | :--- | :--- | :--- |
 | `nabu-engine` | Plans, disk changes, trash, history, listing | Built |
 | `nabu-agent` | Tools, permissions, approvals, MCP | Built |
-| `nabu-app` | `nabu`: command line and MCP server, later the window | Window missing |
-| `nabu-ui` | Drawing with `tiny-skia` and `ab_glyph`, adapted from Stoa | M3 |
+| `nabu-ui` | What the window shows and how it reacts, drawn with `tiny-skia` and `ab_glyph` | Built |
+| `nabu-app` | `nabu`: command line, MCP server, and the window on Wayland and Win32 | Built |
 
 - No `cc`, `cmake`, `pkg-config`, web view, `winit` or `wgpu`, checked in CI. No async runtime.
 - Release builds include the C library, so `nabu` starts faster and runs on any Linux distribution.
@@ -170,6 +173,7 @@ No folder is shared at first. The user shares folders in the window or with `nab
 | :--- | :--- | :--- |
 | History | `%LOCALAPPDATA%\nabu\history\` | `$XDG_STATE_HOME/nabu/history/` |
 | Proposals | `%LOCALAPPDATA%\nabu\proposals\` | `$XDG_STATE_HOME/nabu/proposals/` |
+| Open folder and selection | `%LOCALAPPDATA%\nabu\window.json` | `$XDG_STATE_HOME/nabu/window.json` |
 | Settings and shared folders | `%APPDATA%\nabu\` | `$XDG_CONFIG_HOME/nabu/` |
 
 ## 9. Milestones
@@ -191,10 +195,15 @@ No folder is shared at first. The user shares folders in the window or with `nab
 
 ## 10. Known Gaps
 
-- Folders are not merged. A folder whose name is taken counts as a conflict. Merging comes with M3.
 - On Linux, extended attributes and hard links between copied files are not kept.
 - The history grows without a limit, and trashed items can be emptied elsewhere. Undo then says they are gone.
 - On Windows, paths over 259 characters cannot go to the Recycle Bin and are refused.
 - Previews are made from JPEG, PNG and WebP only.
 - Secrets are recognised by their names, so a key in a file called `notes.txt` is not.
 - If Nabu is killed during a copy, a hidden `.nabu-*.part` file can stay behind.
+- The window has no redo, no selecting by dragging a frame, no permanent delete and no emptying of the trash. Trashed items are put back with undo only.
+- Drives that are not mounted are not shown on Linux.
+- Text is drawn without shaping, so Arabic, Hindi and similar scripts look wrong, and emoji have one colour. Input methods for Chinese, Japanese and Korean do not work on Linux yet.
+- The window needs Wayland. There is no X11 version.
+- Before Windows 11 24H2, a console can flash up when the window is opened from the Start menu.
+- On Windows, files dragged in from another app do not light up the folder under them before they are dropped.

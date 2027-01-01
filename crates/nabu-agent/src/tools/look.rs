@@ -4,12 +4,14 @@ use std::path::{Path, PathBuf};
 
 use image::codecs::jpeg::JpegEncoder;
 use image::{DynamicImage, ImageDecoder, ImageReader, Limits};
+use nabu_engine::Folders;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::Reply;
 use crate::dates;
 use crate::guard::Guard;
+use crate::selection;
 
 const MOST_TEXT: usize = 48 * 1024;
 const MOST_PICTURE: u64 = 200 << 20;
@@ -79,9 +81,34 @@ fn shared(guard: &Guard) -> Value {
         .collect();
     let mut data = json!({"shared_folders": folders});
     if guard.shares.is_empty() {
-        data["next"] = "Nothing is shared yet. Ask the user to run: nabu share <folder>".into();
+        data["next"] = "Nothing is shared yet. Ask the user to open a folder in Nabu and choose \
+                        Share with agents, or to run: nabu share <folder>"
+            .into();
     }
     data
+}
+
+pub fn selection(guard: &Guard, folders: &Folders) -> Result<Reply, String> {
+    let open = selection::current(folders).ok_or("Nabu has no window open")?;
+    let folder = guard
+        .look(&open.folder)
+        .map_err(|_| "the folder that is open in the window is not shared")?;
+    let items: Vec<_> = open
+        .items
+        .iter()
+        .filter(|item| guard.look(&item.0).is_ok())
+        .map(|item| item.0.to_string_lossy())
+        .collect();
+    let mut data = json!({
+        "folder": folder.to_string_lossy(),
+        "selected": items,
+        "total": open.total,
+    });
+    if items.len() < open.total {
+        data["left_out"] =
+            "Items that are hidden, secret, outside shared folders or beyond the first 1000".into();
+    }
+    Ok(data.into())
 }
 
 #[derive(Deserialize)]
@@ -194,14 +221,7 @@ fn lines(mut input: impl BufRead, from: usize, count: usize) -> std::io::Result<
 
 /// A small JPEG, and the size of the original.
 fn preview(path: &Path) -> Option<(Vec<u8>, u32, u32)> {
-    let mut reader = ImageReader::open(path).ok()?.with_guessed_format().ok()?;
-    let mut limits = Limits::default();
-    limits.max_alloc = Some(512 << 20);
-    reader.limits(limits);
-    let mut decoder = reader.into_decoder().ok()?;
-    let turned = decoder.orientation().ok()?;
-    let mut picture = DynamicImage::from_decoder(decoder).ok()?;
-    picture.apply_orientation(turned);
+    let mut picture = open_picture(path)?;
     let (width, height) = (picture.width(), picture.height());
     if width.max(height) > PREVIEW {
         picture = picture.thumbnail(PREVIEW, PREVIEW);
@@ -210,6 +230,29 @@ fn preview(path: &Path) -> Option<(Vec<u8>, u32, u32)> {
     let encoder = JpegEncoder::new_with_quality(&mut out, 80);
     flat(picture).write_with_encoder(encoder).ok()?;
     Some((out.into_inner(), width, height))
+}
+
+/// A small version of a JPEG, PNG or WebP picture as RGBA, with its width and height.
+pub fn thumbnail(path: &Path, side: u32) -> Option<(Vec<u8>, u32, u32)> {
+    let mut picture = open_picture(path)?;
+    if picture.width().max(picture.height()) > side {
+        picture = picture.thumbnail(side, side);
+    }
+    let picture = picture.into_rgba8();
+    let (width, height) = picture.dimensions();
+    Some((picture.into_raw(), width, height))
+}
+
+fn open_picture(path: &Path) -> Option<DynamicImage> {
+    let mut reader = ImageReader::open(path).ok()?.with_guessed_format().ok()?;
+    let mut limits = Limits::default();
+    limits.max_alloc = Some(512 << 20);
+    reader.limits(limits);
+    let mut decoder = reader.into_decoder().ok()?;
+    let turned = decoder.orientation().ok()?;
+    let mut picture = DynamicImage::from_decoder(decoder).ok()?;
+    picture.apply_orientation(turned);
+    Some(picture)
 }
 
 /// Puts transparent pictures on white.
