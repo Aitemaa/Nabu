@@ -1,0 +1,308 @@
+use std::fmt;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+use crate::Engine;
+use crate::error::{Error, Why};
+use crate::names;
+use crate::text::{self, inside, shown, split};
+use crate::view::{Kind, View, key};
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Op {
+    /// Creates a folder.
+    Mkdir {
+        #[serde(with = "text")]
+        path: PathBuf,
+    },
+    /// Moves or renames a file or folder.
+    Move {
+        #[serde(with = "text")]
+        from: PathBuf,
+        #[serde(with = "text")]
+        to: PathBuf,
+    },
+    Copy {
+        #[serde(with = "text")]
+        from: PathBuf,
+        #[serde(with = "text")]
+        to: PathBuf,
+    },
+    Trash {
+        #[serde(with = "text")]
+        path: PathBuf,
+    },
+}
+
+impl fmt::Display for Op {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Mkdir { path } => write!(f, "new folder  {}", shown(path)),
+            Self::Move { from, to } => {
+                write!(f, "move        {}  ->  {}", shown(from), shown(to))
+            }
+            Self::Copy { from, to } => {
+                write!(f, "copy        {}  ->  {}", shown(from), shown(to))
+            }
+            Self::Trash { path } => write!(f, "trash       {}", shown(path)),
+        }
+    }
+}
+
+/// What to do when something already has the new name.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Conflict {
+    #[default]
+    Stop,
+    Skip,
+    /// Adds a number to the new name.
+    KeepBoth,
+    /// Moves the existing file or folder to the trash first.
+    Replace,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Plan {
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub on_conflict: Conflict,
+    pub ops: Vec<Op>,
+}
+
+/// The exact steps a plan leads to. Applying them never makes new choices.
+#[derive(Debug, Default)]
+pub struct Prepared {
+    pub title: String,
+    pub steps: Vec<Op>,
+    pub notes: Vec<Note>,
+    pub problems: Vec<Problem>,
+}
+
+/// Something in the plan that turned out differently than asked.
+#[derive(Debug)]
+pub struct Note {
+    /// The position in `Plan::ops`.
+    pub op: usize,
+    pub path: PathBuf,
+    pub text: &'static str,
+}
+
+#[derive(Debug)]
+pub struct Problem {
+    /// The position in `Plan::ops`.
+    pub op: usize,
+    pub error: Error,
+}
+
+struct Draft<'a> {
+    engine: &'a Engine,
+    view: View,
+    out: Prepared,
+    op: usize,
+    conflict: Conflict,
+}
+
+impl Engine {
+    /// Works out every step of a plan against the disk. Changes nothing.
+    pub fn prepare(&self, plan: &Plan) -> Prepared {
+        let mut draft = Draft {
+            engine: self,
+            view: View::default(),
+            out: Prepared {
+                title: plan.title.clone(),
+                ..Prepared::default()
+            },
+            op: 0,
+            conflict: plan.on_conflict,
+        };
+        for (i, op) in plan.ops.iter().enumerate() {
+            draft.op = i;
+            if let Err(error) = draft.add(op) {
+                draft.out.problems.push(Problem { op: i, error });
+            }
+        }
+        draft.out
+    }
+
+    fn check_movable(&self, path: &Path) -> Result<(), Error> {
+        let holds_protected = self.protected.iter().any(|p| inside(p, path));
+        if holds_protected || inside(&self.history, path) {
+            return Err(Error::new(path, Why::Protected));
+        }
+        Ok(())
+    }
+}
+
+impl Draft<'_> {
+    fn add(&mut self, op: &Op) -> Result<(), Error> {
+        match op {
+            Op::Mkdir { path } => {
+                let path = self.view.resolve(path)?;
+                if self.is_folder(&path)? {
+                    self.note(&path, "already exists");
+                    return Ok(());
+                }
+                self.make_parents(&path)?;
+                self.make_folder(path)
+            }
+            Op::Trash { path } => {
+                let path = self.view.resolve(path)?;
+                self.kind(&path)?;
+                self.trash(path)
+            }
+            Op::Move { from, to } => {
+                let (from, to) = (self.view.resolve(from)?, self.view.resolve(to)?);
+                let kind = self.kind(&from)?;
+                if from == to {
+                    self.note(&from, "is already there");
+                    return Ok(());
+                }
+                self.engine.check_movable(&from)?;
+                let Some(to) = self.target(&from, to, kind, true)? else {
+                    return Ok(());
+                };
+                self.view.rename(&from, &to);
+                self.out.steps.push(Op::Move { from, to });
+                Ok(())
+            }
+            Op::Copy { from, to } => {
+                let (from, to) = (self.view.resolve(from)?, self.view.resolve(to)?);
+                let kind = self.kind(&from)?;
+                if kind == Kind::Special {
+                    return Err(Error::new(from, Why::Special));
+                }
+                let Some(to) = self.target(&from, to, kind, false)? else {
+                    return Ok(());
+                };
+                self.view.copy(&from, &to);
+                self.out.steps.push(Op::Copy { from, to });
+                Ok(())
+            }
+        }
+    }
+
+    /// The path to use as the new one, or `None` to leave this item alone.
+    fn target(
+        &mut self,
+        from: &Path,
+        to: PathBuf,
+        kind: Kind,
+        moving: bool,
+    ) -> Result<Option<PathBuf>, Error> {
+        if to != from && inside(&to, from) {
+            return Err(Error::new(from, Why::IntoItself));
+        }
+        self.make_parents(&to)?;
+        check_name(&to)?;
+        let only_case_changes = cfg!(windows) && moving && key(from) == key(&to);
+        if only_case_changes || self.view.find(&to)?.is_none() {
+            return Ok(Some(to));
+        }
+        match self.conflict {
+            Conflict::Stop => Err(Error::new(to, Why::Exists)),
+            Conflict::Skip => {
+                self.note(from, "was skipped, because the new name is taken");
+                Ok(None)
+            }
+            Conflict::KeepBoth => {
+                let name = to.file_name().unwrap_or_default();
+                for n in 2.. {
+                    let free = to.with_file_name(names::numbered(name, kind == Kind::Folder, n));
+                    if self.view.find(&free)?.is_none() {
+                        check_name(&free)?;
+                        self.note(&free, "has a number, because the name was taken");
+                        return Ok(Some(free));
+                    }
+                }
+                unreachable!("a folder cannot hold every number")
+            }
+            Conflict::Replace if from == to => Err(Error::new(to, Why::Exists)),
+            Conflict::Replace if inside(from, &to) => Err(Error::new(to, Why::InsideReplaced)),
+            Conflict::Replace => {
+                self.trash(to.clone())?;
+                Ok(Some(to))
+            }
+        }
+    }
+
+    fn trash(&mut self, path: PathBuf) -> Result<(), Error> {
+        self.engine.check_movable(&path)?;
+        self.view.remove(&path);
+        self.out.steps.push(Op::Trash { path });
+        Ok(())
+    }
+
+    fn make_parents(&mut self, path: &Path) -> Result<(), Error> {
+        let parent = split(path).map_or(path, |(parent, _)| parent);
+        if self.view.is_known_folder(parent) {
+            return Ok(());
+        }
+        let mut missing = Vec::new();
+        for folder in parent.ancestors() {
+            if self.view.find(folder)?.is_none() {
+                missing.push(folder.to_path_buf());
+            } else if self.is_folder(folder)? {
+                break;
+            } else {
+                return Err(Error::new(folder, Why::NotAFolder));
+            }
+        }
+        for folder in missing.iter().rev() {
+            check_name(folder)?;
+        }
+        for folder in missing.into_iter().rev() {
+            self.make_folder(folder)?;
+        }
+        self.view.known_folder(parent);
+        Ok(())
+    }
+
+    fn make_folder(&mut self, path: PathBuf) -> Result<(), Error> {
+        check_name(&path)?;
+        if self.view.find(&path)?.is_some() {
+            return Err(Error::new(path, Why::Exists));
+        }
+        self.view.create(&path);
+        self.out.steps.push(Op::Mkdir { path });
+        Ok(())
+    }
+
+    fn kind(&mut self, path: &Path) -> Result<Kind, Error> {
+        let found = self.view.find(path)?;
+        Ok(found.ok_or_else(|| Error::new(path, Why::NotFound))?.kind)
+    }
+
+    fn is_folder(&mut self, path: &Path) -> Result<bool, Error> {
+        Ok(match self.view.find(path)? {
+            None => false,
+            Some(found) => match (found.kind, found.now) {
+                // Writing through a link that the plan moves would end up somewhere not shown.
+                (Kind::Link, Some(now)) => {
+                    now == path && fs::metadata(now).is_ok_and(|m| m.is_dir())
+                }
+                (kind, _) => kind == Kind::Folder,
+            },
+        })
+    }
+
+    fn note(&mut self, path: &Path, text: &'static str) {
+        self.out.notes.push(Note {
+            op: self.op,
+            path: path.to_path_buf(),
+            text,
+        });
+    }
+}
+
+fn check_name(path: &Path) -> Result<(), Error> {
+    match names::problem(split(path).map_or(path.as_os_str(), |(_, name)| name)) {
+        Some(reason) => Err(Error::new(path, Why::BadName(reason))),
+        None => Ok(()),
+    }
+}

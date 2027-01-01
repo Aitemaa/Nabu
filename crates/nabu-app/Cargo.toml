@@ -1,0 +1,32 @@
+[package]
+name = "nabu-app"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Nabu Files: a native file manager for people and agents"
+
+[[bin]]
+name = "nabu"
+path = "src/main.rs"
+
+[dependencies]
+nabu-agent.workspace = true
+nabu-engine.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_System_Console"] }
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

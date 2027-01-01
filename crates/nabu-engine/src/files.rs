@@ -1,0 +1,643 @@
+//! Single changes on the disk. None of them replaces an existing file.
+
+use std::fs::{self, File, Metadata};
+use std::io;
+use std::ops::ControlFlow;
+use std::path::{Path, PathBuf};
+use std::process;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::UNIX_EPOCH;
+
+#[cfg(unix)]
+use std::{os::fd::OwnedFd, sync::Arc};
+
+use serde::{Deserialize, Serialize};
+
+use crate::error::{Error, Why};
+#[cfg(unix)]
+use crate::text::{inside, split};
+use crate::view::Kind;
+
+/// Called with the bytes copied so far and the total. `Break` cancels.
+pub type Watch<'a> = &'a mut dyn FnMut(u64, u64) -> ControlFlow<()>;
+type Step<'a> = &'a mut dyn FnMut(u64) -> ControlFlow<()>;
+
+/// The files in a copy, to notice later that it was edited. Folder times are left out, because
+/// undoing later steps changes them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Stamp {
+    items: usize,
+    size: u64,
+    /// Nanoseconds since 1970 of the file that changed last.
+    modified: u64,
+}
+
+impl Stamp {
+    pub fn of(path: &Path) -> Option<Self> {
+        let mut stamp = Self::default();
+        for item in scan(path).ok()? {
+            stamp.add(item.kind, &item.meta);
+        }
+        Some(stamp)
+    }
+
+    fn add(&mut self, kind: Kind, meta: &Metadata) {
+        self.items += 1;
+        if kind == Kind::Folder {
+            return;
+        }
+        if kind == Kind::File {
+            self.size += meta.len();
+        }
+        let modified = meta.modified().ok();
+        let since = modified.and_then(|m| m.duration_since(UNIX_EPOCH).ok());
+        let nanos = u64::try_from(since.unwrap_or_default().as_nanos()).unwrap_or(0);
+        self.modified = self.modified.max(nanos);
+    }
+}
+
+struct Item {
+    /// Empty for the copied file or folder itself.
+    rest: PathBuf,
+    kind: Kind,
+    meta: Metadata,
+}
+
+impl Item {
+    fn under(&self, root: &Path) -> PathBuf {
+        if self.rest.as_os_str().is_empty() {
+            root.to_path_buf()
+        } else {
+            root.join(&self.rest)
+        }
+    }
+}
+
+enum Copied {
+    Done(Metadata),
+    Cancelled,
+    Changed,
+}
+
+/// Makes changes, and keeps the folders it works in open.
+#[derive(Default)]
+pub struct Disk {
+    #[cfg(unix)]
+    folders: Vec<(PathBuf, Arc<OwnedFd>)>,
+}
+
+impl Disk {
+    /// Moves `from` to `to`, also to another drive. Returns what is left to tell the user.
+    pub fn relocate(
+        &mut self,
+        from: &Path,
+        to: &Path,
+        watch: Watch,
+    ) -> Result<Option<String>, Error> {
+        match self.rename_new(from, to) {
+            Ok(()) => return Ok(None),
+            Err(e) if e.kind() == io::ErrorKind::CrossesDevices => {}
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                return Err(Error::new(to, Why::Exists));
+            }
+            Err(e) => return Err(Error::io(from, e)),
+        }
+        let (items, _) = self.copy_checked(from, to, watch)?;
+        sync(to).map_err(|e| Error::io(to, e))?;
+        self.forget(from);
+        for item in items.iter().rev() {
+            let path = item.under(from);
+            let gone = if item.kind == Kind::Folder {
+                fs::remove_dir(&path)
+            } else {
+                remove_file(&path)
+            };
+            if let Err(e) = gone {
+                let left = Error::io(path, e);
+                return Ok(Some(format!(
+                    "everything was copied, but some of the original is still there: {left}"
+                )));
+            }
+        }
+        Ok(None)
+    }
+
+    pub fn copy(&mut self, from: &Path, to: &Path, watch: Watch) -> Result<Stamp, Error> {
+        self.copy_checked(from, to, watch).map(|(_, stamp)| stamp)
+    }
+
+    /// Copies next to `to` first, so `to` only ever appears complete.
+    fn copy_checked(
+        &mut self,
+        from: &Path,
+        to: &Path,
+        watch: Watch,
+    ) -> Result<(Vec<Item>, Stamp), Error> {
+        let folder = to.parent().unwrap_or(to);
+        let meta = fs::symlink_metadata(from).map_err(|e| Error::io(from, e))?;
+        if meta.is_dir() {
+            let real = canonical(folder).map_err(|e| Error::io(folder, e))?;
+            if real.starts_with(real_item(from)?) {
+                return Err(Error::new(from, Why::IntoItself));
+            }
+        }
+        if fs::symlink_metadata(to).is_ok() {
+            return Err(Error::new(to, Why::Exists));
+        }
+        let items = scan(from)?;
+        let part = folder.join(part_name());
+        let copied = self
+            .copy_items(from, &part, &items, watch)
+            .and_then(|stamp| {
+                self.rename_new(&part, to).map_err(|e| Error::io(to, e))?;
+                Ok(stamp)
+            });
+        match copied {
+            Ok(stamp) => Ok((items, stamp)),
+            Err(error) => {
+                self.forget(&part);
+                let _ = if part.is_dir() && !part.is_symlink() {
+                    fs::remove_dir_all(&part)
+                } else {
+                    fs::remove_file(&part)
+                };
+                Err(error)
+            }
+        }
+    }
+
+    /// Notices when the original changes, because then the copy could be a mix of old and new.
+    fn copy_items(
+        &mut self,
+        from: &Path,
+        to: &Path,
+        items: &[Item],
+        watch: Watch,
+    ) -> Result<Stamp, Error> {
+        let size = |i: &Item| {
+            if i.kind == Kind::File {
+                i.meta.len()
+            } else {
+                0
+            }
+        };
+        let total = items.iter().map(size).sum();
+        let mut done = 0;
+        let mut stamp = Stamp::default();
+        for item in items {
+            let (source, target) = (item.under(from), item.under(to));
+            let problem = |e| Error::io(&source, e);
+            if watch(done, total).is_break() {
+                return Err(Error::new(source, Why::Cancelled));
+            }
+            let made = match item.kind {
+                Kind::Folder => {
+                    fs::create_dir(&target).map_err(problem)?;
+                    None
+                }
+                Kind::Link => {
+                    copy_link(&source, &target).map_err(problem)?;
+                    Some(fs::symlink_metadata(&target).map_err(problem)?)
+                }
+                Kind::File => {
+                    let mut step = |bytes| watch(done + bytes, total);
+                    let copied = self.copy_file(&source, &target, &item.meta, &mut step);
+                    match copied.map_err(problem)? {
+                        Copied::Done(made) => Some(made),
+                        Copied::Cancelled => return Err(Error::new(source, Why::Cancelled)),
+                        Copied::Changed => return Err(Error::new(source, Why::Changed)),
+                    }
+                }
+                Kind::Special => return Err(Error::new(source, Why::Special)),
+            };
+            done += size(item);
+            stamp.add(item.kind, made.as_ref().unwrap_or(&item.meta));
+        }
+        for item in items.iter().rev().filter(|i| i.kind != Kind::File) {
+            let source = item.under(from);
+            let now = fs::symlink_metadata(&source).map_err(|e| Error::io(&source, e))?;
+            if !same(&item.meta, &now) {
+                return Err(Error::new(source, Why::Changed));
+            }
+            if item.kind == Kind::Folder {
+                let finished = finish_folder(&item.under(to), &item.meta);
+                finished.map_err(|e| Error::io(&source, e))?;
+            }
+        }
+        Ok(stamp)
+    }
+}
+
+fn same(a: &Metadata, b: &Metadata) -> bool {
+    a.file_type() == b.file_type() && a.len() == b.len() && a.modified().ok() == b.modified().ok()
+}
+
+#[cfg(unix)]
+impl Disk {
+    const MOST_OPEN: usize = 16;
+
+    /// The opened folder of `path`, and its name in there.
+    pub fn place<'a>(&mut self, path: &'a Path) -> io::Result<(Arc<OwnedFd>, &'a std::ffi::OsStr)> {
+        use rustix::fs::{Mode, OFlags, open};
+        let (folder, name) = split(path).ok_or(io::ErrorKind::InvalidInput)?;
+        let known = |(path, _): &(PathBuf, _)| path.as_os_str() == folder.as_os_str();
+        if let Some(at) = self.folders.iter().rposition(known) {
+            return Ok((self.folders[at].1.clone(), name));
+        }
+        let flags = OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC;
+        let opened = Arc::new(open(folder, flags, Mode::empty())?);
+        if self.folders.len() == Self::MOST_OPEN {
+            self.folders.remove(0);
+        }
+        self.folders.push((folder.to_path_buf(), opened.clone()));
+        Ok((opened, name))
+    }
+
+    /// Call this when a folder was moved or removed, so that its old path is looked up again.
+    pub fn forget(&mut self, path: &Path) {
+        self.folders.retain(|(folder, _)| !inside(folder, path));
+    }
+
+    pub fn rename_new(&mut self, from: &Path, to: &Path) -> io::Result<()> {
+        use rustix::fs::{RenameFlags, renameat_with};
+        use rustix::io::Errno;
+        let (old, old_name) = self.place(from)?;
+        let (new, new_name) = self.place(to)?;
+        match renameat_with(&old, old_name, &new, new_name, RenameFlags::NOREPLACE) {
+            // Some network and FUSE drives do not support NOREPLACE.
+            Err(Errno::INVAL | Errno::NOSYS | Errno::OPNOTSUPP) => {
+                if fs::symlink_metadata(to).is_ok() {
+                    return Err(io::ErrorKind::AlreadyExists.into());
+                }
+                fs::rename(from, to)?;
+            }
+            result => result?,
+        }
+        self.forget(from);
+        Ok(())
+    }
+
+    fn copy_file(
+        &mut self,
+        from: &Path,
+        to: &Path,
+        scanned: &Metadata,
+        step: Step,
+    ) -> io::Result<Copied> {
+        use rustix::fs::{Mode, OFlags, ioctl_ficlone, openat};
+        use std::os::unix::fs::MetadataExt;
+        const PERMISSIONS: u32 = 0o7777;
+
+        let (folder, name) = self.place(from)?;
+        let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+        let source = File::from(openat(&folder, name, flags, Mode::empty())?);
+        let (folder, name) = self.place(to)?;
+        let flags = OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::CLOEXEC;
+        let mode = Mode::from_raw_mode(scanned.mode() & PERMISSIONS);
+        let target = File::from(openat(&folder, name, flags, mode)?);
+
+        if ioctl_ficlone(&target, &source).is_err() && !copy_data(&source, &target, scanned, step)?
+        {
+            return Ok(Copied::Cancelled);
+        }
+        if !same(scanned, &source.metadata()?) {
+            return Ok(Copied::Changed);
+        }
+        target.set_modified(scanned.modified()?)?;
+        let made = target.metadata()?;
+        if (made.mode() ^ scanned.mode()) & PERMISSIONS != 0 {
+            target.set_permissions(scanned.permissions())?;
+        }
+        Ok(Copied::Done(made))
+    }
+}
+
+#[cfg(windows)]
+impl Disk {
+    pub fn forget(&mut self, _: &Path) {}
+
+    pub fn rename_new(&mut self, from: &Path, to: &Path) -> io::Result<()> {
+        rename_new(from, to)
+    }
+
+    fn copy_file(
+        &mut self,
+        from: &Path,
+        to: &Path,
+        scanned: &Metadata,
+        step: Step,
+    ) -> io::Result<Copied> {
+        if !copy_file(from, to, step)? {
+            return Ok(Copied::Cancelled);
+        }
+        if !same(scanned, &fs::symlink_metadata(from)?) {
+            return Ok(Copied::Changed);
+        }
+        Ok(Copied::Done(fs::symlink_metadata(to)?))
+    }
+}
+
+/// Copies what is in a file and keeps its holes. Returns false when it was cancelled.
+#[cfg(unix)]
+fn copy_data(source: &File, target: &File, meta: &Metadata, step: Step) -> io::Result<bool> {
+    use rustix::fs::{SeekFrom, seek};
+    use rustix::io::Errno;
+    use std::os::unix::fs::MetadataExt;
+    if meta.blocks() * 512 >= meta.len() {
+        return copy_range(source, target, 0, u64::MAX, step);
+    }
+    let mut at = 0;
+    loop {
+        let start = match seek(source, SeekFrom::Data(at)) {
+            Err(Errno::NXIO) => break,
+            Err(Errno::INVAL) => return copy_range(source, target, at, u64::MAX, step),
+            start => start?,
+        };
+        at = seek(source, SeekFrom::Hole(start))?;
+        if !copy_range(source, target, start, at, step)? {
+            return Ok(false);
+        }
+    }
+    target.set_len(meta.len())?;
+    Ok(true)
+}
+
+/// Lets the kernel copy the bytes when it can.
+#[cfg(unix)]
+fn copy_range(source: &File, target: &File, start: u64, end: u64, step: Step) -> io::Result<bool> {
+    use rustix::fs::{SeekFrom, seek, sendfile};
+    use rustix::io::Errno;
+    use std::os::unix::fs::FileExt;
+    const KERNEL: u64 = 8 << 20;
+    const BUFFER: u64 = 256 << 10;
+    seek(target, SeekFrom::Start(start))?;
+    let mut at = start;
+    let mut buffer = Vec::new();
+    while at < end {
+        let copied = if buffer.is_empty() {
+            let mut from = at;
+            match sendfile(
+                target,
+                source,
+                Some(&mut from),
+                (end - at).min(KERNEL) as usize,
+            ) {
+                Err(Errno::INTR) => continue,
+                Err(Errno::INVAL | Errno::NOSYS | Errno::OPNOTSUPP) => {
+                    buffer.resize(BUFFER as usize, 0);
+                    continue;
+                }
+                copied => copied?,
+            }
+        } else {
+            let most = (end - at).min(BUFFER) as usize;
+            match source.read_at(&mut buffer[..most], at) {
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                copied => {
+                    let copied = copied?;
+                    target.write_all_at(&buffer[..copied], at)?;
+                    copied
+                }
+            }
+        };
+        if copied == 0 {
+            break;
+        }
+        at += copied as u64;
+        if step(at).is_break() {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+fn real_item(path: &Path) -> Result<PathBuf, Error> {
+    let parent = path.parent().unwrap_or(path);
+    let real = canonical(parent).map_err(|e| Error::io(parent, e))?;
+    Ok(real.join(path.file_name().unwrap_or_default()))
+}
+
+/// Makes sure a copy has reached the drive before its original is removed.
+#[cfg(unix)]
+fn sync(path: &Path) -> io::Result<()> {
+    let folder = File::open(path.parent().unwrap_or(path))?;
+    Ok(rustix::fs::syncfs(folder)?)
+}
+
+#[cfg(windows)]
+fn sync(path: &Path) -> io::Result<()> {
+    for item in scan(path).map_err(io::Error::other)? {
+        if item.kind == Kind::File {
+            let file = File::options().write(true).open(item.under(path));
+            match file {
+                Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {}
+                file => file?.sync_all()?,
+            }
+        }
+    }
+    Ok(())
+}
+
+fn part_name() -> String {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let n = NEXT.fetch_add(1, Ordering::Relaxed);
+    format!(".nabu-{}-{n}.part", process::id())
+}
+
+/// Every file and folder from `root` down, each folder before what is in it.
+fn scan(root: &Path) -> Result<Vec<Item>, Error> {
+    let meta = fs::symlink_metadata(root).map_err(|e| Error::io(root, e))?;
+    let mut items = vec![Item {
+        rest: PathBuf::new(),
+        kind: Kind::of(&meta),
+        meta,
+    }];
+    let mut next = 0;
+    while let Some(item) = items.get(next) {
+        next += 1;
+        if item.kind == Kind::Special {
+            return Err(Error::new(item.under(root), Why::Special));
+        }
+        if item.kind != Kind::Folder {
+            continue;
+        }
+        let (path, rest) = (item.under(root), item.rest.clone());
+        let problem = |e| Error::io(&path, e);
+        for entry in fs::read_dir(&path).map_err(problem)? {
+            let entry = entry.map_err(problem)?;
+            let meta = entry.metadata().map_err(problem)?;
+            items.push(Item {
+                rest: rest.join(entry.file_name()),
+                kind: Kind::of(&meta),
+                meta,
+            });
+        }
+    }
+    Ok(items)
+}
+
+#[cfg(unix)]
+pub fn canonical(path: &Path) -> io::Result<PathBuf> {
+    fs::canonicalize(path)
+}
+
+/// Without the `\\?\` prefix, which the shell functions do not accept.
+#[cfg(windows)]
+pub fn canonical(path: &Path) -> io::Result<PathBuf> {
+    use std::path::{Component, Prefix};
+    let real = fs::canonicalize(path)?;
+    let mut parts = real.components();
+    let Some(Component::Prefix(prefix)) = parts.next() else {
+        return Ok(real);
+    };
+    let start = match prefix.kind() {
+        Prefix::VerbatimDisk(letter) => format!("{}:", letter as char).into(),
+        Prefix::VerbatimUNC(server, share) => {
+            let mut start = std::ffi::OsString::from(r"\\");
+            start.push(server);
+            start.push(r"\");
+            start.push(share);
+            start
+        }
+        _ => return Ok(real),
+    };
+    let mut out = PathBuf::from(start);
+    out.extend(parts);
+    Ok(out)
+}
+
+#[cfg(windows)]
+fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
+    use windows_sys::Win32::Storage::FileSystem::MoveFileExW;
+    let (from, to) = (wide(from), wide(to));
+    // SAFETY: both paths are null-terminated and outlive the call.
+    if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), 0) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// Null-terminated, and prefixed when it is too long for the classic limit.
+#[cfg(windows)]
+fn wide(path: &Path) -> Vec<u16> {
+    use std::os::windows::ffi::OsStrExt;
+    let plain: Vec<u16> = path.as_os_str().encode_wide().collect();
+    let slash = u16::from(b'\\');
+    let mut out: Vec<u16> = Vec::with_capacity(plain.len() + 8);
+    if plain.len() < 240 || plain.starts_with(&[slash, slash, u16::from(b'?')]) {
+        out.extend(&plain);
+    } else if plain.starts_with(&[slash, slash]) {
+        out.extend(r"\\?\UNC".encode_utf16());
+        out.extend(&plain[1..]);
+    } else {
+        out.extend(r"\\?\".encode_utf16());
+        out.extend(&plain);
+    }
+    out.push(0);
+    out
+}
+
+/// Returns false when it was cancelled.
+#[cfg(windows)]
+fn copy_file(from: &Path, to: &Path, step: Step) -> io::Result<bool> {
+    use std::ffi::c_void;
+    use std::ptr;
+    use windows_sys::Win32::Foundation::{ERROR_REQUEST_ABORTED, HANDLE};
+    use windows_sys::Win32::Storage::FileSystem::{COPY_FILE_FAIL_IF_EXISTS, CopyFileExW};
+
+    unsafe extern "system" fn report(
+        _: i64,
+        done: i64,
+        _: i64,
+        _: i64,
+        _: u32,
+        _: u32,
+        _: HANDLE,
+        _: HANDLE,
+        data: *const c_void,
+    ) -> u32 {
+        // SAFETY: `data` is the `Step` that `copy_file` keeps alive during the copy.
+        let step = unsafe { &mut *(data as *mut Step) };
+        u32::from(step(done.max(0) as u64).is_break())
+    }
+
+    let mut step: Step = step;
+    let (source, target) = (wide(from), wide(to));
+    // SAFETY: the paths are null-terminated, and `step` outlives the call that uses it.
+    let copied = unsafe {
+        CopyFileExW(
+            source.as_ptr(),
+            target.as_ptr(),
+            Some(report),
+            (&raw mut step).cast(),
+            ptr::null_mut(),
+            COPY_FILE_FAIL_IF_EXISTS,
+        )
+    };
+    if copied != 0 {
+        return Ok(true);
+    }
+    let error = io::Error::last_os_error();
+    if error.raw_os_error() == Some(ERROR_REQUEST_ABORTED as i32) {
+        return Ok(false);
+    }
+    Err(error)
+}
+
+#[cfg(unix)]
+fn copy_link(from: &Path, to: &Path) -> io::Result<()> {
+    std::os::unix::fs::symlink(fs::read_link(from)?, to)
+}
+
+#[cfg(windows)]
+fn copy_link(from: &Path, to: &Path) -> io::Result<()> {
+    use std::os::windows::fs::{FileTypeExt, symlink_dir, symlink_file};
+    let target = fs::read_link(from)?;
+    if fs::symlink_metadata(from)?.file_type().is_symlink_dir() {
+        symlink_dir(target, to)
+    } else {
+        symlink_file(target, to)
+    }
+}
+
+#[cfg(unix)]
+fn finish_folder(path: &Path, like: &Metadata) -> io::Result<()> {
+    let folder = File::open(path)?;
+    folder.set_modified(like.modified()?)?;
+    folder.set_permissions(like.permissions())
+}
+
+#[cfg(windows)]
+fn finish_folder(path: &Path, like: &Metadata) -> io::Result<()> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_WRITE_ATTRIBUTES,
+    };
+    let folder = File::options()
+        .access_mode(FILE_WRITE_ATTRIBUTES)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+        .open(path)?;
+    folder.set_modified(like.modified()?)
+}
+
+#[cfg(unix)]
+fn remove_file(path: &Path) -> io::Result<()> {
+    fs::remove_file(path)
+}
+
+/// Links to folders need the folder call, and read-only files need the mark taken off.
+#[cfg(windows)]
+#[allow(clippy::permissions_set_readonly_false)]
+fn remove_file(path: &Path) -> io::Result<()> {
+    use std::os::windows::fs::FileTypeExt;
+    let meta = fs::symlink_metadata(path)?;
+    if meta.file_type().is_symlink_dir() {
+        return fs::remove_dir(path);
+    }
+    if meta.is_file() && meta.permissions().readonly() {
+        let mut permissions = meta.permissions();
+        permissions.set_readonly(false);
+        fs::set_permissions(path, permissions)?;
+    }
+    fs::remove_file(path)
+}

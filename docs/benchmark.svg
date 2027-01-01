@@ -1,0 +1,109 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 542" width="760" height="542" role="img" aria-label="Benchmark of Nabu, iNiR Files, Nautilus and cp, mv and ls. The numbers are in BENCHMARK.md.">
+<style>
+text{font:13px system-ui,sans-serif;fill:#59636e}
+.job{font-weight:600;fill:#1f2328}.own{font-weight:600}text.own,.value{fill:#1f2328}
+.bar{fill:#afb8c1}.bar.own{fill:#2a78d6}
+@media(prefers-color-scheme:dark){text{fill:#9198a1}.job,text.own,.value{fill:#f0f6fc}.bar{fill:#57606a}.bar.own{fill:#3987e5}}
+</style>
+<text x="0" y="14">Median time, shorter is better. Each job has its own scale.</text>
+<text class="job" x="0" y="44">List a folder of 10,000 files</text>
+<text class="name own" x="0" y="65">Nabu</text>
+<path class="bar own" d="M84 55h46.6q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0h-46.6z"/>
+<text class="value own" x="140.6" y="65">16.6 ms</text>
+<text class="name" x="0" y="87">iNiR Files</text>
+<path class="bar" d="M84 77h138.8q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0h-138.8z"/>
+<text class="value" x="232.8" y="87">47 ms</text>
+<text class="name" x="0" y="109">Nautilus</text>
+<text class="name" x="84" y="109">not measured</text>
+<text class="name" x="0" y="131">ls</text>
+<path class="bar" d="M84 121h186.0q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0h-186.0z"/>
+<text class="value" x="280.0" y="131">62 ms</text>
+<text class="job" x="390" y="44">Copy a folder of 5,000 small files</text>
+<text class="name own" x="390" y="65">Nabu</text>
+<path class="bar own" d="M474 55h62.2q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0h-62.2z"/>
+<text class="value own" x="546.2" y="65">151 ms</text>
+<text class="name" x="390" y="87">iNiR Files</text>
+<path class="bar" d="M474 77h118.5q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0h-118.5z"/>
+<text class="value" x="602.5" y="87">278 ms</text>
+<text class="name" x="390" y="109">Nautilus</text>
+<path class="bar" d="M474 99h186.0q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0h-186.0z"/>
+<text class="value" x="670.0" y="109">432 ms</text>
+<text class="name" x="390" y="131">cp</text>
+<path class="bar" d="M474 121h70.1q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0h-70.1z"/>
+<text class="value" x="554.1" y="131">169 ms</text>
+<text class="job" x="0" y="172">Copy a 1 GiB file, same drive</text>
+<text class="name own" x="0" y="193">Nabu</text>
+<path class="bar own" d="M84 183h36.1q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0h-36.1z"/>
+<text class="value own" x="130.1" y="193">2.5 ms</text>
+<text class="name" x="0" y="215">iNiR Files</text>
+<path class="bar" d="M84 205h21.0q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0h-21.0z"/>
+<text class="value" x="115.0" y="215">1.6 ms</text>
+<text class="name" x="0" y="237">Nautilus</text>
+<path class="bar" d="M84 227h186.0q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0h-186.0z"/>
+<text class="value" x="280.0" y="237">11.8 ms</text>
+<text class="name" x="0" y="259">cp</text>
+<path class="bar" d="M84 249h36.7q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0h-36.7z"/>
+<text class="value" x="130.7" y="259">2.5 ms</text>
+<text class="job" x="390" y="172">Copy a 1 GiB file to another drive</text>
+<text class="name own" x="390" y="193">Nabu</text>
+<path class="bar own" d="M474 183h134.5q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0h-134.5z"/>
+<text class="value own" x="618.5" y="193">395 ms</text>
+<text class="name" x="390" y="215">iNiR Files</text>
+<path class="bar" d="M474 205h167.8q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0h-167.8z"/>
+<text class="value" x="651.8" y="215">490 ms</text>
+<text class="name" x="390" y="237">Nautilus</text>
+<path class="bar" d="M474 227h186.0q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0h-186.0z"/>
+<text class="value" x="670.0" y="237">542 ms</text>
+<text class="name" x="390" y="259">cp</text>
+<path class="bar" d="M474 249h145.3q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0h-145.3z"/>
+<text class="value" x="629.3" y="259">426 ms</text>
+<text class="job" x="0" y="300">Move 5,000 files</text>
+<text class="name own" x="0" y="321">Nabu</text>
+<path class="bar own" d="M84 311h1.2q1.2 0 1.2 1.2v9.6q0 1.2 -1.2 1.2h-1.2z"/>
+<text class="value own" x="92.4" y="321">175 ms</text>
+<text class="name" x="0" y="343">iNiR Files</text>
+<path class="bar" d="M84 333h1.3q1.3 0 1.3 1.3v9.4q0 1.3 -1.3 1.3h-1.3z"/>
+<text class="value" x="92.6" y="343">189 ms</text>
+<text class="name" x="0" y="365">Nautilus</text>
+<path class="bar" d="M84 355h186.0q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0h-186.0z"/>
+<text class="value" x="280.0" y="365">13.8 s</text>
+<text class="name" x="0" y="387">mv</text>
+<path class="bar" d="M84 377h1.1q1.1 0 1.1 1.1v9.7q0 1.1 -1.1 1.1h-1.1z"/>
+<text class="value" x="92.3" y="387">165 ms</text>
+<text class="job" x="390" y="300">Undo that move</text>
+<text class="name own" x="390" y="321">Nabu</text>
+<path class="bar own" d="M474 311h1.0q1.0 0 1.0 1.0v9.9q0 1.0 -1.0 1.0h-1.0z"/>
+<text class="value own" x="482.1" y="321">152 ms</text>
+<text class="name" x="390" y="343">iNiR Files</text>
+<path class="bar" d="M474 333h1.2q1.2 0 1.2 1.2v9.6q0 1.2 -1.2 1.2h-1.2z"/>
+<text class="value" x="482.4" y="343">173 ms</text>
+<text class="name" x="390" y="365">Nautilus</text>
+<path class="bar" d="M474 355h186.0q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0h-186.0z"/>
+<text class="value" x="670.0" y="365">14.0 s</text>
+<text class="name" x="390" y="387">cp</text>
+<text class="name" x="474" y="387">no undo</text>
+<text class="job" x="0" y="428">Trash 5,000 files</text>
+<text class="name own" x="0" y="449">Nabu</text>
+<path class="bar own" d="M84 439h6.8q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0h-6.8z"/>
+<text class="value own" x="100.8" y="449">298 ms</text>
+<text class="name" x="0" y="471">iNiR Files</text>
+<path class="bar" d="M84 461h27.6q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0h-27.6z"/>
+<text class="value" x="121.6" y="471">868 ms</text>
+<text class="name" x="0" y="493">Nautilus</text>
+<path class="bar" d="M84 483h186.0q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0h-186.0z"/>
+<text class="value" x="280.0" y="493">5.2 s</text>
+<text class="name" x="0" y="515">cp</text>
+<text class="name" x="84" y="515">no trash</text>
+<text class="job" x="390" y="428">Undo that trash</text>
+<text class="name own" x="390" y="449">Nabu</text>
+<path class="bar own" d="M474 439h2.5q2.5 0 2.5 2.5v7.0q0 2.5 -2.5 2.5h-2.5z"/>
+<text class="value own" x="485.0" y="449">260 ms</text>
+<text class="name" x="390" y="471">iNiR Files</text>
+<path class="bar" d="M474 461h25.1q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0h-25.1z"/>
+<text class="value" x="509.1" y="471">1.5 s</text>
+<text class="name" x="390" y="493">Nautilus</text>
+<path class="bar" d="M474 483h186.0q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0h-186.0z"/>
+<text class="value" x="670.0" y="493">10.0 s</text>
+<text class="name" x="390" y="515">cp</text>
+<text class="name" x="474" y="515">no undo</text>
+</svg>
