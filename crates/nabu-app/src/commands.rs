@@ -34,7 +34,7 @@ pub fn run(command: Command) -> Outcome {
             change(ops, options)
         }
         Command::Trash(paths, options) => {
-            let ops = each(chosen(paths)?, |path| Op::Trash { path })?;
+            let ops = each(chosen(paths, None)?, |path| Op::Trash { path })?;
             change(ops, options)
         }
         Command::Move(items, to, options) => change(
@@ -353,9 +353,9 @@ fn each(paths: Vec<PathBuf>, op: impl Fn(PathBuf) -> Op) -> Result<Vec<Op>, Stri
     paths.iter().map(|p| here.full(p).map(&op)).collect()
 }
 
-fn chosen(items: Vec<PathBuf>) -> Result<Vec<PathBuf>, String> {
+fn chosen(items: Vec<PathBuf>, to: Option<&Path>) -> Result<Vec<PathBuf>, String> {
     if cfg!(windows) {
-        wildcards::expand(items)
+        wildcards::expand(items, to)
     } else {
         Ok(items)
     }
@@ -367,7 +367,7 @@ fn pairs(
     op: impl Fn(PathBuf, PathBuf) -> Op,
 ) -> Result<Vec<Op>, String> {
     let here = Here::find()?;
-    let items = chosen(items)?;
+    let items = chosen(items, Some(to))?;
     let ends_with_slash = to.to_string_lossy().ends_with(std::path::is_separator);
     let into = items.len() > 1 || ends_with_slash || to.is_dir();
     let to = here.full(to)?;

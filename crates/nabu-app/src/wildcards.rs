@@ -4,8 +4,10 @@ use std::path::{Path, PathBuf};
 
 use nabu_engine::{list, shown};
 
-/// Replaces each item that has `*` or `?` in its name by the files and folders it stands for.
-pub fn expand(items: Vec<PathBuf>) -> Result<Vec<PathBuf>, String> {
+/// Replaces each item that has `*` or `?` in its name by the files and folders it stands for,
+/// except the folder `to` that they go into.
+pub fn expand(items: Vec<PathBuf>, to: Option<&Path>) -> Result<Vec<PathBuf>, String> {
+    let to = to.and_then(|to| to.canonicalize().ok());
     let mut out = Vec::with_capacity(items.len());
     for item in items {
         let name = item.file_name().unwrap_or_default().to_string_lossy();
@@ -15,15 +17,15 @@ pub fn expand(items: Vec<PathBuf>) -> Result<Vec<PathBuf>, String> {
         }
         let folder = item.parent().unwrap_or(Path::new(""));
         let here = folder.as_os_str().is_empty();
-        let entries =
-            list(if here { Path::new(".") } else { folder }).map_err(|e| e.to_string())?;
+        let entries = list(if here { Path::new(".") } else { folder });
         let before = out.len();
-        let found = entries.iter().filter(|e| !e.hidden);
-        out.extend(
-            found
-                .filter(|e| matches(&name, &e.name.to_string_lossy()))
-                .map(|e| folder.join(&e.name)),
-        );
+        for entry in entries.map_err(|e| e.to_string())? {
+            let path = folder.join(&entry.name);
+            let is_target = || entry.folder && to.is_some() && path.canonicalize().ok() == to;
+            if !entry.hidden && matches(&name, &entry.name.to_string_lossy()) && !is_target() {
+                out.push(path);
+            }
+        }
         if out.len() == before {
             return Err(format!("nothing matches {}", shown(&item)));
         }
@@ -96,10 +98,14 @@ mod tests {
         }
         let at = |name: &str| root.path().join(name);
         assert_eq!(
-            expand(vec![at("b.jpg"), at("*.txt")]).unwrap(),
+            expand(vec![at("b.jpg"), at("*.txt")], None).unwrap(),
             [at("b.jpg"), at("a2.txt"), at("a10.txt")]
         );
-        assert!(expand(vec![at("*.png")]).is_err());
-        assert_eq!(expand(vec![at("missing")]).unwrap(), [at("missing")]);
+        assert!(expand(vec![at("*.png")], None).is_err());
+        assert_eq!(expand(vec![at("missing")], None).unwrap(), [at("missing")]);
+        std::fs::create_dir(at("bin")).unwrap();
+        assert_eq!(expand(vec![at("b*")], None).unwrap().len(), 2);
+        let to = at("bin/");
+        assert_eq!(expand(vec![at("b*")], Some(&to)).unwrap(), [at("b.jpg")]);
     }
 }

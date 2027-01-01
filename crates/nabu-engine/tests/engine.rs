@@ -560,6 +560,66 @@ fn folders_with_many_files() {
 
 #[cfg(windows)]
 #[test]
+fn names_come_back_as_they_were() {
+    let disk = Disk::new();
+    for i in 0..40 {
+        disk.write(&format!("Photo {i}.JPG"), "x");
+    }
+    let before = disk.all();
+    let moves = (0..40).map(|i| disk.mv(&format!("photo {i}.jpg"), &format!("new/{i}.jpg")));
+    let report = disk.apply(Conflict::Stop, moves.collect());
+    assert!(disk.undo(&report.id).is_empty());
+    assert_eq!(disk.all(), before);
+    let trash = (0..40).map(|i| disk.rm(&format!("PHOTO {i}.jpg")));
+    let report = disk.apply(Conflict::Stop, trash.collect());
+    assert!(disk.undo(&report.id).is_empty());
+    assert_eq!(disk.all(), before);
+}
+
+/// Read-only is 1 and hidden is 2.
+#[cfg(windows)]
+fn attributes(path: &Path) -> u32 {
+    use std::os::windows::fs::MetadataExt;
+    fs::symlink_metadata(path).unwrap().file_attributes() & 3
+}
+
+#[cfg(windows)]
+#[test]
+fn folders_keep_their_attributes() {
+    let disk = Disk::new();
+    disk.write("d/hidden/a.txt", "a");
+    disk.write("d/b.txt", "b");
+    for (path, marks) in [("d/b.txt", &["+R"][..]), ("d/hidden", &["+H", "+R"])] {
+        let mut attrib = std::process::Command::new("attrib");
+        let path = disk.at(path).to_string_lossy().replace('/', r"\");
+        assert!(attrib.args(marks).arg(path).status().unwrap().success());
+    }
+    let before = disk.all();
+    assert_eq!(attributes(&disk.at("d/hidden")), 3);
+    let copied = disk.apply(Conflict::Stop, vec![disk.cp("d", "copy")]);
+    assert_eq!(attributes(&disk.at("copy/hidden")), 3);
+    assert!(disk.undo(&copied.id).is_empty());
+
+    // The build machines have a second drive.
+    let Ok(other) = tempfile::tempdir_in(r"D:\") else {
+        return;
+    };
+    let (from, to) = (disk.at("d"), other.path().join("d"));
+    let op = Op::Move {
+        from,
+        to: to.clone(),
+    };
+    let moved = disk.apply(Conflict::Stop, vec![op]);
+    assert!(!disk.there("d"));
+    assert_eq!(attributes(&to.join("hidden")), 3);
+    assert_eq!(attributes(&to.join("b.txt")), 1);
+    assert!(disk.undo(&moved.id).is_empty());
+    assert_eq!(attributes(&disk.at("d/hidden")), 3);
+    assert_eq!(disk.all(), before);
+}
+
+#[cfg(windows)]
+#[test]
 fn only_the_case_changes() {
     let disk = Disk::new();
     disk.write("a.txt", "a");

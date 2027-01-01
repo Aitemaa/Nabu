@@ -79,7 +79,8 @@ impl Item {
 }
 
 enum Copied {
-    Done(Metadata),
+    /// What was made, and the original as it was when it was copied.
+    Done(Box<(Metadata, Metadata)>),
     Cancelled,
     Changed,
 }
@@ -112,13 +113,12 @@ impl Disk {
         self.forget(from);
         for item in items.iter().rev() {
             let path = item.under(from);
-            let gone = if item.kind == Kind::Folder {
-                fs::remove_dir(&path)
-            } else {
-                remove_file(&path)
+            let gone = match item.kind {
+                Kind::Folder => remove_folder(&path).map_err(|e| Error::io(&path, e)),
+                Kind::File if !unchanged(&path, &item.meta) => Err(Error::new(&path, Why::Changed)),
+                _ => remove_file(&path).map_err(|e| Error::io(&path, e)),
             };
-            if let Err(e) = gone {
-                let left = Error::io(path, e);
+            if let Err(left) = gone {
                 return Ok(Some(format!(
                     "everything was copied, but some of the original is still there: {left}"
                 )));
@@ -149,10 +149,10 @@ impl Disk {
         if fs::symlink_metadata(to).is_ok() {
             return Err(Error::new(to, Why::Exists));
         }
-        let items = scan(from)?;
+        let mut items = scan(from)?;
         let part = folder.join(part_name());
         let copied = self
-            .copy_items(from, &part, &items, watch)
+            .copy_items(from, &part, &mut items, watch)
             .and_then(|stamp| {
                 self.rename_new(&part, to).map_err(|e| Error::io(to, e))?;
                 Ok(stamp)
@@ -176,7 +176,7 @@ impl Disk {
         &mut self,
         from: &Path,
         to: &Path,
-        items: &[Item],
+        items: &mut [Item],
         watch: Watch,
     ) -> Result<Stamp, Error> {
         let size = |i: &Item| {
@@ -189,9 +189,9 @@ impl Disk {
         let total = items.iter().map(size).sum();
         let mut done = 0;
         let mut stamp = Stamp::default();
-        let files = || items.iter().filter(|i| i.kind == Kind::File);
-        let together = cfg!(windows) && files().count() >= FEWEST_TOGETHER;
-        for item in items {
+        let files = items.iter().filter(|i| i.kind == Kind::File).count();
+        let together = cfg!(windows) && files >= FEWEST_TOGETHER;
+        for item in items.iter_mut() {
             if together && item.kind == Kind::File {
                 continue;
             }
@@ -213,7 +213,11 @@ impl Disk {
                     let mut step = |bytes| watch(done + bytes, total);
                     let copied = self.copy_file(&source, &target, &item.meta, &mut step);
                     match copied.map_err(problem)? {
-                        Copied::Done(made) => Some(made),
+                        Copied::Done(both) => {
+                            let (made, original) = *both;
+                            item.meta = original;
+                            Some(made)
+                        }
                         Copied::Cancelled => return Err(Error::new(source, Why::Cancelled)),
                         Copied::Changed => return Err(Error::new(source, Why::Changed)),
                     }
@@ -224,9 +228,10 @@ impl Disk {
             stamp.add(item.kind, made.as_ref().unwrap_or(&item.meta));
         }
         if together {
-            let files: Vec<&Item> = files().collect();
-            for made in copy_together(from, to, &files, total, watch)? {
+            let mut files: Vec<_> = items.iter_mut().filter(|i| i.kind == Kind::File).collect();
+            for (at, made, original) in copy_together(from, to, &files, total, watch)? {
                 stamp.add(Kind::File, &made);
+                files[at].meta = original;
             }
         }
         for item in items.iter().rev().filter(|i| i.kind != Kind::File) {
@@ -244,14 +249,17 @@ impl Disk {
     }
 }
 
+/// Which file, what was made of it, and the original as it was when it was copied.
+type Made = (usize, Metadata, Metadata);
+
 /// Copies small files at the same time, and large ones one by one.
 fn copy_together(
     from: &Path,
     to: &Path,
-    files: &[&Item],
+    files: &[&mut Item],
     total: u64,
     watch: Watch,
-) -> Result<Vec<Metadata>, Error> {
+) -> Result<Vec<Made>, Error> {
     const MOST_THREADS: usize = 4;
     const LARGE: u64 = 4 << 20;
     const LOOK: Duration = Duration::from_millis(50);
@@ -259,9 +267,13 @@ fn copy_together(
     let (next, done) = (AtomicUsize::new(0), AtomicU64::new(0));
     let stop = AtomicBool::new(false);
     let large = Mutex::new(());
-    let work = |tell: mpsc::Sender<Result<Metadata, Error>>| {
+    let work = |tell: mpsc::Sender<Result<Made, Error>>| {
         let mut disk = Disk::default();
-        while let Some(item) = files.get(next.fetch_add(1, Ordering::Relaxed)) {
+        loop {
+            let at = next.fetch_add(1, Ordering::Relaxed);
+            let Some(item) = files.get(at) else {
+                return;
+            };
             let alone = item.meta.len() >= LARGE;
             let _alone = alone.then(|| large.lock().unwrap_or_else(PoisonError::into_inner));
             if stop.load(Ordering::Relaxed) {
@@ -281,7 +293,7 @@ fn copy_together(
             let copied = disk.copy_file(&source, &target, &item.meta, &mut step);
             let _ = step(item.meta.len());
             let _ = tell.send(match copied {
-                Ok(Copied::Done(made)) => Ok(made),
+                Ok(Copied::Done(both)) => Ok((at, both.0, both.1)),
                 Ok(Copied::Cancelled) => Err(Error::new(source, Why::Cancelled)),
                 Ok(Copied::Changed) => Err(Error::new(source, Why::Changed)),
                 Err(e) => Err(Error::io(source, e)),
@@ -300,7 +312,7 @@ fn copy_together(
         drop(tell);
         loop {
             match told.recv_timeout(LOOK) {
-                Ok(Ok(meta)) => made.push(meta),
+                Ok(Ok(file)) => made.push(file),
                 Ok(Err(error)) => {
                     failed.get_or_insert(error);
                 }
@@ -323,6 +335,10 @@ fn same(a: &Metadata, b: &Metadata) -> bool {
     a.file_type() == b.file_type()
         && (a.is_dir() || a.len() == b.len())
         && a.modified().ok() == b.modified().ok()
+}
+
+fn unchanged(path: &Path, before: &Metadata) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|now| same(before, &now))
 }
 
 #[cfg(unix)]
@@ -401,7 +417,7 @@ impl Disk {
         if (made.mode() ^ scanned.mode()) & PERMISSIONS != 0 {
             target.set_permissions(scanned.permissions())?;
         }
-        Ok(Copied::Done(made))
+        Ok(Copied::Done(Box::new((made, scanned.clone()))))
     }
 }
 
@@ -434,10 +450,10 @@ impl Disk {
         if !whole {
             return Ok(Copied::Cancelled);
         }
-        if !same(&before, &fs::symlink_metadata(from)?) {
+        if !unchanged(from, &before) {
             return Ok(Copied::Changed);
         }
-        Ok(Copied::Done(fs::symlink_metadata(to)?))
+        Ok(Copied::Done(Box::new((fs::symlink_metadata(to)?, before))))
     }
 }
 
@@ -534,8 +550,7 @@ fn sync(path: &Path) -> io::Result<()> {
     let mut last = None;
     for item in scan(path).map_err(io::Error::other)? {
         if item.kind == Kind::File {
-            let file = File::options().write(true).open(item.under(path));
-            match file {
+            match open_to_store(&item.under(path), &item.meta) {
                 Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {}
                 file => {
                     let file = file?;
@@ -548,6 +563,31 @@ fn sync(path: &Path) -> io::Result<()> {
         }
     }
     last.map_or(Ok(()), |file| file.sync_all())
+}
+
+/// Read-only files have to be writable for a moment.
+#[cfg(windows)]
+#[allow(clippy::permissions_set_readonly_false)]
+fn open_to_store(path: &Path, meta: &Metadata) -> io::Result<File> {
+    let open = || File::options().write(true).open(path);
+    if !meta.permissions().readonly() {
+        return open();
+    }
+    let mut writable = meta.permissions();
+    writable.set_readonly(false);
+    fs::set_permissions(path, writable)?;
+    let file = open();
+    fs::set_permissions(path, meta.permissions())?;
+    file
+}
+
+/// Stores what was written so far. Windows can hand it to the drive without waiting for it.
+pub fn store(file: &File) -> io::Result<()> {
+    #[cfg(windows)]
+    if write_out(file) {
+        return Ok(());
+    }
+    file.sync_data()
 }
 
 /// Hands the file to the drive without waiting until it is stored. Not every drive can.
@@ -808,15 +848,84 @@ fn finish_folder(path: &Path, like: &Metadata) -> io::Result<()> {
 
 #[cfg(windows)]
 fn finish_folder(path: &Path, like: &Metadata) -> io::Result<()> {
-    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
     use windows_sys::Win32::Storage::FileSystem::{
-        FILE_FLAG_BACKUP_SEMANTICS, FILE_WRITE_ATTRIBUTES,
+        FILE_ATTRIBUTE_ARCHIVE, FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_READONLY,
+        FILE_ATTRIBUTE_SYSTEM, FILE_FLAG_BACKUP_SEMANTICS, FILE_WRITE_ATTRIBUTES,
+        SetFileAttributesW,
     };
+    const KEPT: u32 = FILE_ATTRIBUTE_READONLY
+        | FILE_ATTRIBUTE_HIDDEN
+        | FILE_ATTRIBUTE_SYSTEM
+        | FILE_ATTRIBUTE_ARCHIVE;
     let folder = File::options()
         .access_mode(FILE_WRITE_ATTRIBUTES)
         .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
         .open(path)?;
-    folder.set_modified(like.modified()?)
+    folder.set_modified(like.modified()?)?;
+    let attributes = like.file_attributes() & KEPT;
+    if attributes == 0 {
+        return Ok(());
+    }
+    let path = wide(path);
+    // SAFETY: the path is null-terminated and outlives the call.
+    if unsafe { SetFileAttributesW(path.as_ptr(), attributes) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn remove_folder(path: &Path) -> io::Result<()> {
+    fs::remove_dir(path)
+}
+
+#[cfg(windows)]
+#[allow(clippy::permissions_set_readonly_false)]
+fn remove_folder(path: &Path) -> io::Result<()> {
+    let mut permissions = fs::symlink_metadata(path)?.permissions();
+    if permissions.readonly() {
+        permissions.set_readonly(false);
+        fs::set_permissions(path, permissions)?;
+    }
+    fs::remove_dir(path)
+}
+
+/// The path with the name as it is on the disk, which can be typed in another case or shortened.
+#[cfg(windows)]
+pub fn spelled(path: PathBuf) -> PathBuf {
+    use std::os::windows::ffi::OsStringExt;
+    use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+    use windows_sys::Win32::Storage::FileSystem::{FindClose, FindFirstFileW, WIN32_FIND_DATAW};
+    let Some(name) = path.file_name() else {
+        return path;
+    };
+    // These stand for other characters in a search.
+    if name.to_string_lossy().contains(['*', '?', '<', '>', '"']) {
+        return path;
+    }
+    let mut found = WIN32_FIND_DATAW::default();
+    let search = wide(&path);
+    // SAFETY: the path is null-terminated, `found` outlives the calls, and the search is closed.
+    unsafe {
+        let handle = FindFirstFileW(search.as_ptr(), &mut found);
+        if handle == INVALID_HANDLE_VALUE {
+            return path;
+        }
+        FindClose(handle);
+    }
+    let length = found.cFileName.iter().take_while(|unit| **unit != 0);
+    let real = std::ffi::OsString::from_wide(&found.cFileName[..length.count()]);
+    if real == name {
+        path
+    } else {
+        path.with_file_name(real)
+    }
+}
+
+#[cfg(unix)]
+pub fn spelled(path: PathBuf) -> PathBuf {
+    path
 }
 
 #[cfg(unix)]
@@ -857,8 +966,8 @@ mod tests {
             }
         }
         fs::write(from.join("large"), vec![7; 9 << 20]).unwrap();
-        let items = scan(&from).unwrap();
-        let files: Vec<_> = items.iter().filter(|i| i.kind == Kind::File).collect();
+        let mut items = scan(&from).unwrap();
+        let files: Vec<_> = items.iter_mut().filter(|i| i.kind == Kind::File).collect();
         let total = files.iter().map(|i| i.meta.len()).sum();
 
         let mut last = 0;
