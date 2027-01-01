@@ -252,7 +252,7 @@ fn copy_together(
     total: u64,
     watch: Watch,
 ) -> Result<Vec<Metadata>, Error> {
-    const MOST_THREADS: usize = 8;
+    const MOST_THREADS: usize = 4;
     const LARGE: u64 = 4 << 20;
     const LOOK: Duration = Duration::from_millis(50);
 
@@ -425,7 +425,13 @@ impl Disk {
         if before.file_type() != scanned.file_type() {
             return Ok(Copied::Changed);
         }
-        if !copy_file(from, to, step)? {
+        const LARGE: u64 = 16 << 20;
+        let whole = match (before.len() >= LARGE).then(|| copy_large(from, to, step)) {
+            Some(Ok(Some(whole))) => whole,
+            Some(Err(e)) => return Err(e),
+            _ => copy_file(from, to, step)?,
+        };
+        if !whole {
             return Ok(Copied::Cancelled);
         }
         if !same(&before, &fs::symlink_metadata(from)?) {
@@ -522,18 +528,47 @@ fn sync(path: &Path) -> io::Result<()> {
     Ok(rustix::fs::syncfs(folder)?)
 }
 
+/// Writes every file first and has the drive store them all at once, because that takes long.
 #[cfg(windows)]
 fn sync(path: &Path) -> io::Result<()> {
+    let mut last = None;
     for item in scan(path).map_err(io::Error::other)? {
         if item.kind == Kind::File {
             let file = File::options().write(true).open(item.under(path));
             match file {
                 Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {}
-                file => file?.sync_all()?,
+                file => {
+                    let file = file?;
+                    if !write_out(&file) {
+                        file.sync_all()?;
+                    }
+                    last = Some(file);
+                }
             }
         }
     }
-    Ok(())
+    last.map_or(Ok(()), |file| file.sync_all())
+}
+
+/// Hands the file to the drive without waiting until it is stored. Not every drive can.
+#[cfg(windows)]
+fn write_out(file: &File) -> bool {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Wdk::Storage::FileSystem::NtFlushBuffersFileEx;
+    use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
+    const FLUSH_FLAGS_NO_SYNC: u32 = 2;
+    let mut status = IO_STATUS_BLOCK::default();
+    // SAFETY: the handle is open, and `status` outlives the call.
+    let result = unsafe {
+        NtFlushBuffersFileEx(
+            file.as_raw_handle(),
+            FLUSH_FLAGS_NO_SYNC,
+            std::ptr::null(),
+            0,
+            &mut status,
+        )
+    };
+    result == 0
 }
 
 fn part_name() -> String {
@@ -684,6 +719,68 @@ fn copy_file(from: &Path, to: &Path, step: Step) -> io::Result<bool> {
         return Ok(false);
     }
     Err(error)
+}
+
+/// Faster for large files. Returns `None` when this Windows is too old for it.
+#[cfg(windows)]
+fn copy_large(from: &Path, to: &Path, step: Step) -> io::Result<Option<bool>> {
+    use std::ffi::c_void;
+    use windows_sys::Win32::Foundation::{E_INVALIDARG, ERROR_REQUEST_ABORTED};
+    use windows_sys::Win32::Storage::FileSystem::{
+        COPY_FILE_FAIL_IF_EXISTS, COPYFILE2_CALLBACK_CHUNK_FINISHED,
+        COPYFILE2_EXTENDED_PARAMETERS_V2, COPYFILE2_MESSAGE, COPYFILE2_PROGRESS_CANCEL,
+        COPYFILE2_PROGRESS_CONTINUE, CopyFile2,
+    };
+    const CHUNK: u32 = 16 << 20;
+
+    unsafe extern "system" fn report(
+        message: *const COPYFILE2_MESSAGE,
+        data: *const c_void,
+    ) -> i32 {
+        // SAFETY: Windows passes a valid message, and its type says which part of it is set.
+        let done = unsafe {
+            if (*message).Type != COPYFILE2_CALLBACK_CHUNK_FINISHED {
+                return COPYFILE2_PROGRESS_CONTINUE;
+            }
+            (*message).Info.ChunkFinished.uliTotalBytesTransferred
+        };
+        // SAFETY: `data` is the `Step` that `copy_large` keeps alive during the copy.
+        let step = unsafe { &mut *(data as *mut Step) };
+        if step(done).is_break() {
+            COPYFILE2_PROGRESS_CANCEL
+        } else {
+            COPYFILE2_PROGRESS_CONTINUE
+        }
+    }
+
+    let mut step: Step = step;
+    let (source, target) = (wide(from), wide(to));
+    let options = COPYFILE2_EXTENDED_PARAMETERS_V2 {
+        dwSize: size_of::<COPYFILE2_EXTENDED_PARAMETERS_V2>() as u32,
+        dwCopyFlags: COPY_FILE_FAIL_IF_EXISTS,
+        pProgressRoutine: Some(report),
+        pvCallbackContext: (&raw mut step).cast(),
+        ioDesiredSize: CHUNK,
+        ..Default::default()
+    };
+    // SAFETY: the paths are null-terminated, `options` says its own size, and it and `step`
+    // outlive the call that uses them.
+    let result = unsafe {
+        CopyFile2(
+            source.as_ptr(),
+            target.as_ptr(),
+            (&raw const options).cast(),
+        )
+    };
+    match result {
+        0.. => Ok(Some(true)),
+        E_INVALIDARG => Ok(None),
+        // The lower half is the usual error code.
+        _ => match result & 0xFFFF {
+            code if code == ERROR_REQUEST_ABORTED as i32 => Ok(Some(false)),
+            code => Err(io::Error::from_raw_os_error(code)),
+        },
+    }
 }
 
 #[cfg(unix)]

@@ -404,6 +404,31 @@ fn cancelling_leaves_no_half_copy() {
 }
 
 #[test]
+fn large_files() {
+    let disk = Disk::new();
+    fs::write(disk.at("large"), vec![7; 50 << 20]).unwrap();
+    let mut seen = Vec::new();
+    let prepared = disk.prepare(Conflict::Stop, vec![disk.cp("large", "copy")]);
+    let report = disk.engine.apply(prepared, "tester", &mut |p| {
+        seen.push(p.bytes);
+        Continue(())
+    });
+    assert!(report.unwrap().failed.is_none());
+    assert!(seen.is_sorted(), "{seen:?}");
+    assert!(fs::read(disk.at("large")).unwrap() == fs::read(disk.at("copy")).unwrap());
+
+    let prepared = disk.prepare(Conflict::Stop, vec![disk.cp("large", "stopped")]);
+    let report = disk.engine.apply(prepared, "tester", &mut |p| {
+        if p.bytes > 0 { Break(()) } else { Continue(()) }
+    });
+    // A drive that shares the data instead of copying it can be done before it is stopped.
+    if let Some(failed) = report.unwrap().failed {
+        assert!(matches!(failed.why, Why::Cancelled), "{failed}");
+        assert!(!disk.there("stopped"));
+    }
+}
+
+#[test]
 fn a_crash_is_understood() {
     let disk = Disk::new();
     disk.write("a", "a");

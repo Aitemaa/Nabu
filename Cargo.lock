@@ -293,7 +293,7 @@ dependencies = [
 
 [[package]]
 name = "nabu-agent"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "image",
  "nabu-engine",
@@ -305,7 +305,7 @@ dependencies = [
 
 [[package]]
 name = "nabu-app"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "embed-manifest",
  "libc",
@@ -324,7 +324,7 @@ dependencies = [
 
 [[package]]
 name = "nabu-engine"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "libc",
  "rustix",
@@ -336,7 +336,7 @@ dependencies = [
 
 [[package]]
 name = "nabu-ui"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "ab_glyph",
  "nabu-engine",

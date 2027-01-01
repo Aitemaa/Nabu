@@ -21,7 +21,7 @@ use windows_sys::Win32::Storage::FileSystem::{
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 use windows_sys::Win32::UI::Shell::{
     FO_DELETE, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT, FOF_WANTNUKEWARNING,
-    SHFILEOPSTRUCTW, SHFileOperationW,
+    SHCNE_UPDATEDIR, SHCNF_PATHW, SHChangeNotify, SHFILEOPSTRUCTW, SHFileOperationW,
 };
 
 use super::{Trashed, recycled};
@@ -81,6 +81,24 @@ impl Bin {
             && folder.join("desktop.ini").is_file();
         is_bin.then(|| self.folders.push((drive.into(), folder)))?;
         self.folders.last().map(|(_, folder)| folder.as_path())
+    }
+}
+
+/// Has the desktop show whether the bins are empty.
+impl Drop for Bin {
+    fn drop(&mut self) {
+        for (_, folder) in &self.folders {
+            let wide: Vec<u16> = folder.as_os_str().encode_wide().chain([0]).collect();
+            // SAFETY: `wide` is null-terminated and outlives the call.
+            unsafe {
+                SHChangeNotify(
+                    SHCNE_UPDATEDIR as i32,
+                    SHCNF_PATHW,
+                    wide.as_ptr().cast(),
+                    ptr::null(),
+                );
+            }
+        }
     }
 }
 
