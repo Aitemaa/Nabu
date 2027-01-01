@@ -451,7 +451,7 @@ try {
             }
         }
         $start = [Bench]::Run($Nabu, '--version', $state, 1, $limit)
-        Note 'Start and stop, which each time above includes' 'Nabu' $start
+        Note 'Start and stop, which each Nabu time but the running one includes' 'Nabu' $start
     }
 
     [Bench]::StopServing()

@@ -116,6 +116,12 @@ Scripts can call them too: `nabu --tool` lists them, and `nabu --tool disk_usage
 
 ## Speed
 
+On Windows:
+
+![Time for eight file jobs in Nabu, File Explorer and the command line](docs/benchmark-windows.svg)
+
+On Linux:
+
 ![Time for eight file jobs in Nabu, iNiR Files, Nautilus and cp, mv and ls](docs/benchmark.svg)
 
 How this was measured: [docs/BENCHMARK.md](docs/BENCHMARK.md).
