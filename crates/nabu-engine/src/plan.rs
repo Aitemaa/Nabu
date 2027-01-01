@@ -271,10 +271,14 @@ impl Draft<'_> {
                 }
                 unreachable!("a folder cannot hold every number")
             }
-            Conflict::Replace if from == to => Err(Error::new(to, Why::Exists)),
-            Conflict::Replace if inside(from, &to) => Err(Error::new(to, Why::InsideReplaced)),
             Conflict::Replace => {
                 let (taken, _) = self.source(&to)?;
+                if from == taken {
+                    return Err(Error::new(to, Why::Exists));
+                }
+                if inside(from, &taken) {
+                    return Err(Error::new(to, Why::InsideReplaced));
+                }
                 self.trash(taken)?;
                 Ok(Some(to))
             }

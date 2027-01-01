@@ -104,7 +104,10 @@ public static class Bench {
         start.RedirectStandardOutput = true;
         start.EnvironmentVariables["LOCALAPPDATA"] = state;
         start.EnvironmentVariables["APPDATA"] = state;
-        server = Process.Start(start);
+        // .NET would start the input with a byte order mark when the console uses UTF-8.
+        var before = Console.InputEncoding;
+        Console.InputEncoding = new UTF8Encoding(false);
+        try { server = Process.Start(start); } finally { Console.InputEncoding = before; }
         Ask("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-11-25\",\"capabilities\":{},\"clientInfo\":{\"name\":\"bench\",\"version\":\"1\"}}}");
         Send("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}");
     }
@@ -429,7 +432,10 @@ try {
     }
 
     foreach ($folder in $work, $other) { if ($folder) { $null = Invoke-Nabu "share `"$folder`" --level auto" } }
-    [Bench]::Serve($Nabu, $state)
+    # From a copy, because Windows starts a program faster when the same file is running already.
+    Copy-Item $Nabu "$work\running.exe"
+    [Bench]::Serve("$work\running.exe", $state)
+    if ($other) { Copy-Item $big "$other\wake.bin"; Start-Sleep 5; Remove-Item "$other\wake.bin" }
     $running = $tools + 'Nabu, running'
     Write-Host 'Copy a 1 GiB file, in more rounds because the time varies'
     for ($r = 0; $r -lt 3 * $Rounds; $r++) {
