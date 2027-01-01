@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::Engine;
 use crate::error::{Error, Why};
-use crate::files::{self, Stamp};
+use crate::files::Stamp;
 use crate::plan::Op;
 use crate::trash::Trashed;
 
@@ -192,7 +192,7 @@ pub struct Flush(File);
 
 impl Flush {
     pub fn wait(&self) -> io::Result<()> {
-        files::store(&self.0)
+        self.0.sync_data()
     }
 }
 

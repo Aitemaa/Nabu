@@ -581,15 +581,6 @@ fn open_to_store(path: &Path, meta: &Metadata) -> io::Result<File> {
     file
 }
 
-/// Stores what was written so far. Windows can hand it to the drive without waiting for it.
-pub fn store(file: &File) -> io::Result<()> {
-    #[cfg(windows)]
-    if write_out(file) {
-        return Ok(());
-    }
-    file.sync_data()
-}
-
 /// Hands the file to the drive without waiting until it is stored. Not every drive can.
 #[cfg(windows)]
 fn write_out(file: &File) -> bool {
@@ -883,12 +874,16 @@ fn remove_folder(path: &Path) -> io::Result<()> {
 #[cfg(windows)]
 #[allow(clippy::permissions_set_readonly_false)]
 fn remove_folder(path: &Path) -> io::Result<()> {
-    let mut permissions = fs::symlink_metadata(path)?.permissions();
-    if permissions.readonly() {
-        permissions.set_readonly(false);
-        fs::set_permissions(path, permissions)?;
+    let before = fs::symlink_metadata(path)?.permissions();
+    if !before.readonly() {
+        return fs::remove_dir(path);
     }
-    fs::remove_dir(path)
+    let mut writable = before.clone();
+    writable.set_readonly(false);
+    fs::set_permissions(path, writable)?;
+    fs::remove_dir(path).inspect_err(|_| {
+        let _ = fs::set_permissions(path, before);
+    })
 }
 
 /// The path with the name as it is on the disk, which can be typed in another case or shortened.

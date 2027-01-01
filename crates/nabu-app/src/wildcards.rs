@@ -2,9 +2,9 @@
 
 use std::path::{Path, PathBuf};
 
-use nabu_engine::{list, shown};
+use nabu_engine::{list, shown, spelled};
 
-/// Replaces each item that has `*` or `?` in its name by the files and folders it stands for,
+/// Gives each item the name it has on the disk, and replaces each one that has `*` or `?` in its name by the files and folders it stands for,
 /// except the folder `to` that they go into.
 pub fn expand(items: Vec<PathBuf>, to: Option<&Path>) -> Result<Vec<PathBuf>, String> {
     let to = to.and_then(|to| to.canonicalize().ok());
@@ -12,7 +12,7 @@ pub fn expand(items: Vec<PathBuf>, to: Option<&Path>) -> Result<Vec<PathBuf>, St
     for item in items {
         let name = item.file_name().unwrap_or_default().to_string_lossy();
         if !name.contains(['*', '?']) {
-            out.push(item);
+            out.push(spelled(item));
             continue;
         }
         let folder = item.parent().unwrap_or(Path::new(""));

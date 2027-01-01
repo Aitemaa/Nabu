@@ -16,6 +16,7 @@ use std::path::PathBuf;
 
 pub use apply::{Progress, Report, Undone};
 pub use error::{Error, Why};
+pub use files::spelled;
 pub use history::Flush;
 pub use history::{Batch, State, StepState};
 pub use list::{Entry, list};

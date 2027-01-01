@@ -570,6 +570,12 @@ fn names_come_back_as_they_were() {
     let report = disk.apply(Conflict::Stop, moves.collect());
     assert!(disk.undo(&report.id).is_empty());
     assert_eq!(disk.all(), before);
+    disk.write("other.jpg", "other");
+    let taken = disk.all();
+    let replaced = disk.apply(Conflict::Replace, vec![disk.mv("other.jpg", "PHOTO 1.jpg")]);
+    assert!(disk.undo(&replaced.id).is_empty());
+    assert_eq!(disk.all(), taken);
+    fs::remove_file(disk.at("other.jpg")).unwrap();
     let trash = (0..40).map(|i| disk.rm(&format!("PHOTO {i}.jpg")));
     let report = disk.apply(Conflict::Stop, trash.collect());
     assert!(disk.undo(&report.id).is_empty());

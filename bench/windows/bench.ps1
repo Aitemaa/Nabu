@@ -93,6 +93,52 @@ public static class Bench {
         }
     }
 
+    static Process server;
+
+    // Nabu that is already running, like File Explorer is, and is asked over MCP.
+    public static void Serve(string program, string state) {
+        var start = new ProcessStartInfo(program, "--mcp");
+        start.UseShellExecute = false;
+        start.CreateNoWindow = true;
+        start.RedirectStandardInput = true;
+        start.RedirectStandardOutput = true;
+        start.EnvironmentVariables["LOCALAPPDATA"] = state;
+        start.EnvironmentVariables["APPDATA"] = state;
+        server = Process.Start(start);
+        Ask("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-11-25\",\"capabilities\":{},\"clientInfo\":{\"name\":\"bench\",\"version\":\"1\"}}}");
+        Send("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}");
+    }
+
+    static void Send(string message) {
+        var bytes = Encoding.UTF8.GetBytes(message + "\n");
+        server.StandardInput.BaseStream.Write(bytes, 0, bytes.Length);
+        server.StandardInput.BaseStream.Flush();
+    }
+
+    static string Ask(string message) {
+        Send(message);
+        string answer = server.StandardOutput.ReadLine();
+        if (answer == null || answer.Contains("\"error\"") || answer.Contains("\"isError\":true")) throw new Exception("Nabu answered " + answer);
+        return answer;
+    }
+
+    public static double Served(string from, string to) {
+        string ops = "[{\"op\":\"copy\",\"from\":\"" + from.Replace("\\", "\\\\") + "\",\"to\":\"" + to.Replace("\\", "\\\\") + "\"}]";
+        string message = "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"propose_changes\",\"arguments\":{\"title\":\"Benchmark\",\"ops\":" + ops + "}}}";
+        var clock = Stopwatch.StartNew();
+        string answer = Ask(message);
+        double time = clock.Elapsed.TotalMilliseconds;
+        if (!answer.Contains("applied")) throw new Exception("Nabu answered " + answer);
+        return time;
+    }
+
+    public static void StopServing() {
+        if (server == null) return;
+        server.StandardInput.Close();
+        if (!server.WaitForExit(5000)) server.Kill();
+        server = null;
+    }
+
     // The same part of Windows that File Explorer uses for its file jobs, without its progress window.
     public static double Explorer(string job, string[] paths, string folder) {
         var type = Type.GetTypeFromCLSID(new Guid("3ad05575-8857-4850-9277-11b85bdb8e09"));
@@ -290,6 +336,7 @@ function Move-Tree([string]$Tool, [string]$From, [string]$To) {
 function Copy-Big([string]$Tool, [string]$To) {
     switch ($Tool) {
         'Nabu' { Invoke-Nabu "copy `"$big`" `"$To/`"" }
+        'Nabu, running' { [Bench]::Served($big, "$To\big.bin") }
         'File Explorer' { [Bench]::Explorer('copy', @($big), $To) }
         default { Invoke-Line 'cmd.exe' "/d /c copy /b /y `"$big`" `"$To`"" }
     }
@@ -381,13 +428,16 @@ try {
         }
     }
 
+    foreach ($folder in $work, $other) { if ($folder) { $null = Invoke-Nabu "share `"$folder`" --level auto" } }
+    [Bench]::Serve($Nabu, $state)
+    $running = $tools + 'Nabu, running'
     Write-Host 'Copy a 1 GiB file, in more rounds because the time varies'
     for ($r = 0; $r -lt 3 * $Rounds; $r++) {
         foreach ($place in $work, $other) {
             if (-not $place) { continue }
             $job = if ($place -eq $work) { 'Copy a 1 GiB file, same drive' } else { 'Copy a 1 GiB file to another drive' }
-            for ($k = 0; $k -lt 3; $k++) {
-                $tool = $tools[($r + $k) % 3]
+            for ($k = 0; $k -lt 4; $k++) {
+                $tool = $running[($r + $k) % 4]
                 $to = Fresh "$place\out"; Settle
                 Note $job $tool (Copy-Big $tool $to)
                 if ($r -eq 0) { Check ((Get-FileHash "$to\big.bin").Hash -eq $big_sum) "$tool big copy" }
@@ -397,6 +447,8 @@ try {
         $start = [Bench]::Run($Nabu, '--version', $state, 1, $limit)
         Note 'Start and stop, which each time above includes' 'Nabu' $start
     }
+
+    [Bench]::StopServing()
 
     Write-Host 'Trash 5,000 files, once'
     Test-Trash 'File Explorer' "$work\flat" $Small '5,000'
@@ -422,6 +474,7 @@ try {
         }
     }
 } finally {
+    [Bench]::StopServing()
     $taken = [Bench]::TakeOutOfBin($bin, $work)
     if ($taken) { Write-Host "took $taken left test files out of the Recycle Bin" }
     Start-Sleep 1

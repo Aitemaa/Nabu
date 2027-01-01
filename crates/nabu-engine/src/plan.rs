@@ -274,7 +274,8 @@ impl Draft<'_> {
             Conflict::Replace if from == to => Err(Error::new(to, Why::Exists)),
             Conflict::Replace if inside(from, &to) => Err(Error::new(to, Why::InsideReplaced)),
             Conflict::Replace => {
-                self.trash(to.clone())?;
+                let (taken, _) = self.source(&to)?;
+                self.trash(taken)?;
                 Ok(Some(to))
             }
         }

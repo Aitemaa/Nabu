@@ -104,6 +104,9 @@ fn patterns_in_windows_terminals() {
     assert_eq!(nabu(home, &["copy", "*.txt", "texts"], "").0, 0);
     assert!(home.join("texts/a.txt").exists() && home.join("texts/b.txt").exists());
     assert!(!home.join("texts/c.jpg").exists());
+    assert_eq!(nabu(home, &["move", "C.JPG", "pictures/"], "").0, 0);
+    let moved = fs::read_dir(home.join("pictures")).unwrap().next();
+    assert_eq!(moved.unwrap().unwrap().file_name(), "c.jpg");
     let (code, _, error) = nabu(home, &["trash", "*.png"], "");
     assert!(code == 1 && error.contains("nothing matches"), "{error}");
 }
