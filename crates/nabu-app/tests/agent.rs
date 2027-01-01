@@ -1,13 +1,16 @@
-#![cfg(target_os = "linux")]
-
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
-use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 
 use serde_json::{Value, json};
 use tempfile::TempDir;
+
+const SHARES: &str = if cfg!(windows) {
+    "Roaming/nabu/shares.json"
+} else {
+    ".config/nabu/shares.json"
+};
 
 struct Home(TempDir);
 
@@ -32,7 +35,8 @@ impl Home {
     }
 
     fn at(&self, path: &str) -> PathBuf {
-        fs::canonicalize(self.0.path()).unwrap().join(path)
+        let root = nabu_engine::real_folder(self.0.path()).unwrap();
+        root.join(path).components().collect()
     }
 
     fn there(&self, path: &str) -> bool {
@@ -44,6 +48,9 @@ impl Home {
         command
             .current_dir(self.0.path())
             .env("HOME", self.0.path())
+            .env("USERPROFILE", self.0.path())
+            .env("APPDATA", self.at("Roaming"))
+            .env("LOCALAPPDATA", self.at("Local"))
             .env_remove("XDG_STATE_HOME")
             .env_remove("XDG_CONFIG_HOME")
             .env_remove("XDG_DATA_HOME");
@@ -185,7 +192,11 @@ fn changes_wait_for_the_user() {
     let question = client.next();
     assert_eq!(question["method"], "elicitation/create");
     let text = question["params"]["message"].as_str().unwrap();
-    assert!(text.starts_with("move 1, create 1 folder in ~/in\n") && text.contains("Tidy up"));
+    assert!(
+        text.replace('\\', "/")
+            .starts_with("move 1, create 1 folder in ~/in\n")
+            && text.contains("Tidy up")
+    );
     assert!(home.there("in/a.txt"));
 
     // Other calls do not have to wait for the answer.
@@ -264,6 +275,7 @@ fn the_revision_without_a_handshake() {
     assert_eq!(wrong["error"]["code"], -32022);
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn approval_in_a_terminal() {
     let home = Home::new("ask");
@@ -323,8 +335,20 @@ fn approval_in_a_terminal() {
 #[test]
 fn nothing_outside_is_reachable() {
     let home = Home::new("auto");
-    symlink(home.at("out"), home.at("in/way")).unwrap();
-    symlink(home.at("out/private.txt"), home.at("in/file")).unwrap();
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(home.at("out"), home.at("in/way")).unwrap();
+        std::os::unix::fs::symlink(home.at("out/private.txt"), home.at("in/file")).unwrap();
+    }
+    // A junction, which needs no special rights.
+    #[cfg(windows)]
+    {
+        let mut link = Command::new("cmd");
+        link.args(["/c", "mklink", "/J"])
+            .arg(home.at("in/way"))
+            .arg(home.at("out"));
+        assert!(link.output().unwrap().status.success());
+    }
     for path in [
         "out",
         "out/private.txt",
@@ -334,7 +358,7 @@ fn nothing_outside_is_reachable() {
         "in/../out/private.txt",
         "in/.env",
         "in/server.pem",
-        ".config/nabu/shares.json",
+        SHARES,
     ] {
         for tool in ["list", "read", "search", "disk_usage", "find_duplicates"] {
             let error = home.tool(tool, json!({"path": home.at(path)})).unwrap_err();
@@ -349,7 +373,7 @@ fn nothing_outside_is_reachable() {
         json!({"line": 2, "text": "two needles"})
     );
 
-    let shares = fs::read(home.at(".config/nabu/shares.json")).unwrap();
+    let shares = fs::read(home.at(SHARES)).unwrap();
     for (from, to) in [
         ("in/a.txt", "out/a.txt"),
         ("in/a.txt", "in/way/a.txt"),
@@ -357,7 +381,7 @@ fn nothing_outside_is_reachable() {
         ("in/way/private.txt", "in/p.txt"),
         ("in/.env", "in/env.txt"),
         ("in/a.txt", "in/.hidden"),
-        ("in/a.txt", ".config/nabu/shares.json"),
+        ("in/a.txt", SHARES),
         ("in", "in/x"),
     ] {
         for op in ["move", "copy"] {
@@ -374,10 +398,7 @@ fn nothing_outside_is_reachable() {
     ];
     assert!(home.tool("propose_changes", home.plan(&ops)).is_err());
     assert!(!home.there("out/a.txt") && home.there("in/a.txt"));
-    assert_eq!(
-        fs::read(home.at(".config/nabu/shares.json")).unwrap(),
-        shares
-    );
+    assert_eq!(fs::read(home.at(SHARES)).unwrap(), shares);
 
     // Changes that the user made are not for agents to undo.
     assert_eq!(home.nabu(&["move", "in/b.txt", "in/c.txt"]).0, 0);
@@ -478,17 +499,15 @@ fn looking_at_files() {
     );
 
     // A pipe would block forever.
-    let pipe = home.at("in/pipe");
-    assert!(
-        Command::new("mkfifo")
-            .arg(&pipe)
-            .status()
-            .unwrap()
-            .success()
-    );
-    assert!(home.tool("read", json!({"path": pipe})).is_err());
+    if cfg!(target_os = "linux") {
+        let pipe = home.at("in/pipe");
+        let made = Command::new("mkfifo").arg(&pipe).status();
+        assert!(made.unwrap().success());
+        assert!(home.tool("read", json!({"path": pipe})).is_err());
+    }
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_long_call_can_be_cancelled() {
     let home = Home::new("read");

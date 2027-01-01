@@ -387,7 +387,8 @@ mod tests {
 
     fn ask(title: &str, steps: Vec<Op>) -> Option<String> {
         let title = title.into();
-        question(&What::Change { title, steps }, "k3f9", Path::new("/home/k"))
+        let text = question(&What::Change { title, steps }, "k3f9", Path::new("/home/k"));
+        text.map(|text| text.replace('\\', "/"))
     }
 
     fn moves(count: usize, to: impl Fn(usize) -> String) -> Vec<Op> {

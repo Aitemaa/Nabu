@@ -1,11 +1,9 @@
-#![cfg(target_os = "linux")]
-
 use std::fs;
 use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
 /// Runs `nabu` with a home folder of its own.
 fn nabu(home: &Path, args: &[&str], input: &str) -> (i32, String, String) {
@@ -13,6 +11,9 @@ fn nabu(home: &Path, args: &[&str], input: &str) -> (i32, String, String) {
         .args(args)
         .current_dir(home)
         .env("HOME", home)
+        .env("USERPROFILE", home)
+        .env("APPDATA", home.join("Roaming"))
+        .env("LOCALAPPDATA", home.join("Local"))
         .env_remove("XDG_STATE_HOME")
         .env_remove("XDG_DATA_HOME")
         .stdin(Stdio::piped())
@@ -58,7 +59,10 @@ fn from_the_command_line() {
 
     assert_eq!(run(&["move", "a2.txt", "a10.txt", "texts"]).0, 0);
     assert_eq!(run(&["trash", "texts/../texts/a2.txt"]).0, 0);
-    assert!(home.join(".local/share/Trash/files/a2.txt").exists());
+    assert!(!home.join("texts/a2.txt").exists());
+    if cfg!(unix) {
+        assert!(home.join(".local/share/Trash/files/a2.txt").exists());
+    }
 
     let (_, out, _) = run(&["history", "--json"]);
     let history: Value = serde_json::from_str(&out).unwrap();
@@ -91,10 +95,8 @@ fn plans_need_a_yes() {
     let home = tempfile::tempdir().unwrap();
     let home = home.path();
     fs::write(home.join("a"), "a").unwrap();
-    let plan = format!(
-        r#"{{"title": "Tidy up", "ops": [{{"op": "move", "from": "{0}/a", "to": "{0}/b"}}]}}"#,
-        home.display()
-    );
+    let op = json!({"op": "move", "from": home.join("a"), "to": home.join("b")});
+    let plan = json!({"title": "Tidy up", "ops": [op]}).to_string();
     let (code, out, error) = nabu(home, &["apply", "-"], &plan);
     assert_eq!(code, 1);
     assert!(
@@ -111,6 +113,7 @@ fn plans_need_a_yes() {
 }
 
 /// Killing Nabu at any moment must leave a batch that can be undone completely.
+#[cfg(target_os = "linux")]
 #[test]
 fn killed_at_any_moment() {
     let home = tempfile::tempdir().unwrap();
