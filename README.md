@@ -4,7 +4,7 @@
 
 ![The window of Nabu Files](docs/window.png)
 
-**Status:** early. The window, the command line and the agent server work. There is no release yet, so you build it yourself. Plans and known gaps are in the [PRD](docs/PRD.md).
+**Status:** early. The window, the command line and the agent server work. Plans and known gaps are in the [PRD](docs/PRD.md).
 
 - **See it first:** `--dry-run` shows the exact steps.
 - **Nothing is overwritten or deleted for good:** replaced and trashed files go to the system trash.
@@ -35,13 +35,12 @@ Just type to filter the folder. Tabs, two folders next to each other, a grid wit
 
 ## Install
 
-On Linux this builds Nabu, and puts the program, the menu entry and the icon in your home folder:
+Download it from the [latest release](https://github.com/Aitemaa/Nabu/releases/latest):
 
-```sh
-packaging/linux/install.sh
-```
+- **Windows:** `nabu-<version>-windows-x64-setup.exe` installs for your user, without an administrator, and adds the `nabu` command to PATH. The zip runs without installing. The files are not signed with a Windows certificate, so SmartScreen may warn: choose **More info**, then **Run anyway**.
+- **Linux:** unpack `nabu-<version>-linux-x64.tar.gz` and run `./packaging/linux/install.sh`. It puts the program, the menu entry and the icon in your home folder. Any distribution works, and the window needs Wayland.
 
-Arch has [packaging/arch/PKGBUILD](packaging/arch/PKGBUILD). On Windows, [packaging/windows/nabu.iss](packaging/windows/nabu.iss) makes the installer with Inno Setup 6.
+In a copy of this repository, the same script builds Nabu first. Arch has [packaging/arch/PKGBUILD](packaging/arch/PKGBUILD).
 
 ## Command line
 
@@ -138,6 +137,8 @@ Release build for Linux, with the C library included:
 RUSTFLAGS="-C target-feature=+crt-static" cargo build --release -p nabu-app --target x86_64-unknown-linux-gnu
 ```
 
+To release a version, set it in `Cargo.toml` and `packaging/arch/PKGBUILD`, run `scripts/licenses.py` if a dependency changed, and push the tag `v<version>`. The [release workflow](.github/workflows/release.yml) builds, installs and publishes it.
+
 | Crate | Contents |
 | :--- | :--- |
 | `nabu-engine` | Plans, disk changes, trash, history, undo |
@@ -147,4 +148,4 @@ RUSTFLAGS="-C target-feature=+crt-static" cargo build --release -p nabu-app --ta
 
 ## License
 
-[MIT](LICENSE). The Archivo fonts in the window are under the [SIL Open Font License](assets/fonts/OFL.txt).
+[MIT](LICENSE). The Archivo fonts in the window are under the [SIL Open Font License](assets/fonts/OFL.txt). What Nabu includes from others is in [THIRD-PARTY-LICENSES.txt](THIRD-PARTY-LICENSES.txt).

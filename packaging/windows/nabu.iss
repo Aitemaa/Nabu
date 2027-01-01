@@ -1,6 +1,4 @@
-; Nabu Files Windows installer (Inno Setup 6).
-;
-;   ISCC /DAppVersion=0.1.0 /DSourceDir=<abs>\target\release /DOutputDir=<abs>\dist packaging\windows\nabu.iss
+; Nabu Files Windows installer (Inno Setup 6). Built by packaging\windows\package.ps1.
 ;
 ; Relative paths in this script resolve from this folder, so pass absolute paths on the command line.
 ; Installs per user by default (no admin prompt) into %LOCALAPPDATA%\Programs\Nabu Files.
@@ -47,15 +45,18 @@ OutputDir={#OutputDir}
 OutputBaseFilename=nabu-{#AppVersion}-windows-x64-setup
 CloseApplications=yes
 RestartApplications=no
+ChangesEnvironment=yes
 
 [Tasks]
 Name: "desktopicon"; Description: "Create a &desktop shortcut"; GroupDescription: "Shortcuts:"; Flags: unchecked
 Name: "foldermenu"; Description: "Add ""Open in Nabu Files"" to the menu of folders"; GroupDescription: "Integration:"; Flags: unchecked
+Name: "addtopath"; Description: "Add the nabu command to &PATH, for terminals and agents"; GroupDescription: "Command line:"; Check: not IsAdminInstallMode
 
 [Files]
 Source: "{#SourceDir}\nabu.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\LICENSE"; DestDir: "{app}"; DestName: "LICENSE.txt"; Flags: ignoreversion
 Source: "..\..\assets\fonts\OFL.txt"; DestDir: "{app}"; DestName: "FONT-LICENSE.txt"; Flags: ignoreversion
+Source: "..\..\THIRD-PARTY-LICENSES.txt"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 ; The Start menu entry is what makes Nabu Files show up in Windows search.
@@ -71,3 +72,51 @@ Root: HKA; Subkey: "Software\Classes\Directory\shell\nabu\command"; ValueType: s
 
 [Run]
 Filename: "{app}\nabu.exe"; Parameters: "open"; Description: "Launch Nabu Files"; Flags: nowait postinstall skipifsilent
+
+[Code]
+procedure AddToPath(Dir: String);
+var
+  Path: String;
+begin
+  if not RegQueryStringValue(HKEY_CURRENT_USER, 'Environment', 'Path', Path) then
+  begin
+    // Never overwrite a PATH that exists but can't be read.
+    if RegValueExists(HKEY_CURRENT_USER, 'Environment', 'Path') then
+      exit;
+    Path := '';
+  end;
+  if Pos(';' + Lowercase(Dir) + ';', ';' + Lowercase(Path) + ';') > 0 then
+    exit;
+  if (Path <> '') and (Path[Length(Path)] <> ';') then
+    Path := Path + ';';
+  RegWriteExpandStringValue(HKEY_CURRENT_USER, 'Environment', 'Path', Path + Dir);
+end;
+
+procedure RemoveFromPath(Dir: String);
+var
+  Path: String;
+  Start: Integer;
+begin
+  if not RegQueryStringValue(HKEY_CURRENT_USER, 'Environment', 'Path', Path) then
+    exit;
+  Start := Pos(';' + Lowercase(Dir) + ';', ';' + Lowercase(Path) + ';');
+  if Start = 0 then
+    exit;
+  Delete(Path, Start, Length(Dir) + 1);
+  if Start > Length(Path) then
+    while (Path <> '') and (Path[Length(Path)] = ';') do
+      Delete(Path, Length(Path), 1);
+  RegWriteExpandStringValue(HKEY_CURRENT_USER, 'Environment', 'Path', Path);
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+begin
+  if (CurStep = ssPostInstall) and WizardIsTaskSelected('addtopath') then
+    AddToPath(ExpandConstant('{app}'));
+end;
+
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+begin
+  if CurUninstallStep = usUninstall then
+    RemoveFromPath(ExpandConstant('{app}'));
+end;
