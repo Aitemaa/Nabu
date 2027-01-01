@@ -507,6 +507,32 @@ fn a_folder_that_changes_during_a_copy_is_noticed() {
     }
 }
 
+#[test]
+fn folders_with_many_files() {
+    let disk = Disk::new();
+    for folder in ["d/a", "d/b", "d/b/c"] {
+        for i in 0..150 {
+            disk.write(&format!("{folder}/{i}.txt"), &format!("{folder} {i}"));
+        }
+    }
+    let before = disk.all();
+    let copied = disk.apply(Conflict::Stop, vec![disk.cp("d", "copy")]);
+    for folder in ["a", "b", "b/c"] {
+        let (from, to) = (disk.at("d").join(folder), disk.at("copy").join(folder));
+        let time = |path: &Path| fs::metadata(path).unwrap().modified().unwrap();
+        assert_eq!(time(&from), time(&to));
+        for i in 0..150 {
+            let read = |path: &Path| fs::read(path.join(format!("{i}.txt"))).unwrap();
+            assert_eq!(read(&from), read(&to));
+        }
+    }
+    let trashed = disk.apply(Conflict::Stop, vec![disk.rm("d"), disk.rm("copy/a/1.txt")]);
+    assert!(!disk.there("d") && !disk.there("copy/a/1.txt"));
+    assert!(disk.undo(&trashed.id).is_empty());
+    assert!(disk.undo(&copied.id).is_empty());
+    assert_eq!(disk.all(), before);
+}
+
 #[cfg(windows)]
 #[test]
 fn only_the_case_changes() {

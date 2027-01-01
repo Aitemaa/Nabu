@@ -71,6 +71,10 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: ./scripts/test-window.ps1 "./target/$env:TARGET/release/nabu.exe" ./pictures
+      - name: Let Windows restore what Nabu trashed
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: ./scripts/test-bin.ps1 "./target/$env:TARGET/release/nabu.exe"
       - uses: actions/upload-artifact@v7
         if: always()
         with: { name: "pictures-${{ runner.os }}", path: pictures, if-no-files-found: ignore }

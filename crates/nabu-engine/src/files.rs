@@ -5,8 +5,10 @@ use std::io;
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 use std::process;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::UNIX_EPOCH;
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Mutex, PoisonError, mpsc};
+use std::thread;
+use std::time::{Duration, UNIX_EPOCH};
 
 #[cfg(unix)]
 use std::{os::fd::OwnedFd, sync::Arc};
@@ -17,6 +19,9 @@ use crate::error::{Error, Why};
 #[cfg(unix)]
 use crate::text::{inside, split};
 use crate::view::Kind;
+
+/// From this many files on, Windows copies them at the same time. On Linux that is slower.
+const FEWEST_TOGETHER: usize = 16;
 
 /// Called with the bytes copied so far and the total. `Break` cancels.
 pub type Watch<'a> = &'a mut dyn FnMut(u64, u64) -> ControlFlow<()>;
@@ -184,7 +189,12 @@ impl Disk {
         let total = items.iter().map(size).sum();
         let mut done = 0;
         let mut stamp = Stamp::default();
+        let files = || items.iter().filter(|i| i.kind == Kind::File);
+        let together = cfg!(windows) && files().count() >= FEWEST_TOGETHER;
         for item in items {
+            if together && item.kind == Kind::File {
+                continue;
+            }
             let (source, target) = (item.under(from), item.under(to));
             let problem = |e| Error::io(&source, e);
             if watch(done, total).is_break() {
@@ -213,6 +223,12 @@ impl Disk {
             done += size(item);
             stamp.add(item.kind, made.as_ref().unwrap_or(&item.meta));
         }
+        if together {
+            let files: Vec<&Item> = files().collect();
+            for made in copy_together(from, to, &files, total, watch)? {
+                stamp.add(Kind::File, &made);
+            }
+        }
         for item in items.iter().rev().filter(|i| i.kind != Kind::File) {
             let source = item.under(from);
             let now = fs::symlink_metadata(&source).map_err(|e| Error::io(&source, e))?;
@@ -228,8 +244,85 @@ impl Disk {
     }
 }
 
+/// Copies small files at the same time, and large ones one by one.
+fn copy_together(
+    from: &Path,
+    to: &Path,
+    files: &[&Item],
+    total: u64,
+    watch: Watch,
+) -> Result<Vec<Metadata>, Error> {
+    const MOST_THREADS: usize = 8;
+    const LARGE: u64 = 4 << 20;
+    const LOOK: Duration = Duration::from_millis(50);
+
+    let (next, done) = (AtomicUsize::new(0), AtomicU64::new(0));
+    let stop = AtomicBool::new(false);
+    let large = Mutex::new(());
+    let work = |tell: mpsc::Sender<Result<Metadata, Error>>| {
+        let mut disk = Disk::default();
+        while let Some(item) = files.get(next.fetch_add(1, Ordering::Relaxed)) {
+            let alone = item.meta.len() >= LARGE;
+            let _alone = alone.then(|| large.lock().unwrap_or_else(PoisonError::into_inner));
+            if stop.load(Ordering::Relaxed) {
+                return;
+            }
+            let (source, target) = (item.under(from), item.under(to));
+            let mut before = 0;
+            let mut step = |bytes: u64| {
+                done.fetch_add(bytes.saturating_sub(before), Ordering::Relaxed);
+                before = before.max(bytes);
+                if stop.load(Ordering::Relaxed) {
+                    ControlFlow::Break(())
+                } else {
+                    ControlFlow::Continue(())
+                }
+            };
+            let copied = disk.copy_file(&source, &target, &item.meta, &mut step);
+            let _ = step(item.meta.len());
+            let _ = tell.send(match copied {
+                Ok(Copied::Done(made)) => Ok(made),
+                Ok(Copied::Cancelled) => Err(Error::new(source, Why::Cancelled)),
+                Ok(Copied::Changed) => Err(Error::new(source, Why::Changed)),
+                Err(e) => Err(Error::io(source, e)),
+            });
+        }
+    };
+    let mut made = Vec::with_capacity(files.len());
+    let mut failed = None;
+    thread::scope(|scope| {
+        let (tell, told) = mpsc::channel();
+        let threads = thread::available_parallelism().map_or(1, usize::from);
+        for _ in 0..threads.min(MOST_THREADS) {
+            let tell = tell.clone();
+            scope.spawn(|| work(tell));
+        }
+        drop(tell);
+        loop {
+            match told.recv_timeout(LOOK) {
+                Ok(Ok(meta)) => made.push(meta),
+                Ok(Err(error)) => {
+                    failed.get_or_insert(error);
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            }
+            if failed.is_none() && watch(done.load(Ordering::Relaxed), total).is_break() {
+                failed = Some(Error::new(from, Why::Cancelled));
+            }
+            if failed.is_some() {
+                stop.store(true, Ordering::Relaxed);
+            }
+        }
+    });
+    failed.map_or(Ok(made), Err)
+}
+
+/// The size of a folder means nothing, and Windows reports it differently each time.
 fn same(a: &Metadata, b: &Metadata) -> bool {
-    a.file_type() == b.file_type() && a.len() == b.len() && a.modified().ok() == b.modified().ok()
+    a.file_type() == b.file_type()
+        && (a.is_dir() || a.len() == b.len())
+        && a.modified().ok() == b.modified().ok()
 }
 
 #[cfg(unix)]
@@ -327,10 +420,15 @@ impl Disk {
         scanned: &Metadata,
         step: Step,
     ) -> io::Result<Copied> {
+        // What the folder listing says about a file can be out of date.
+        let before = fs::symlink_metadata(from)?;
+        if before.file_type() != scanned.file_type() {
+            return Ok(Copied::Changed);
+        }
         if !copy_file(from, to, step)? {
             return Ok(Copied::Cancelled);
         }
-        if !same(scanned, &fs::symlink_metadata(from)?) {
+        if !same(&before, &fs::symlink_metadata(from)?) {
             return Ok(Copied::Changed);
         }
         Ok(Copied::Done(fs::symlink_metadata(to)?))
@@ -465,7 +563,11 @@ fn scan(root: &Path) -> Result<Vec<Item>, Error> {
         let problem = |e| Error::io(&path, e);
         for entry in fs::read_dir(&path).map_err(problem)? {
             let entry = entry.map_err(problem)?;
-            let meta = entry.metadata().map_err(problem)?;
+            let mut meta = entry.metadata().map_err(problem)?;
+            // The time of a folder in a Windows listing can be out of date.
+            if cfg!(windows) && meta.is_dir() {
+                meta = fs::symlink_metadata(entry.path()).map_err(problem)?;
+            }
             items.push(Item {
                 rest: rest.join(entry.file_name()),
                 kind: Kind::of(&meta),
@@ -640,4 +742,51 @@ fn remove_file(path: &Path) -> io::Result<()> {
         fs::set_permissions(path, permissions)?;
     }
     fs::remove_file(path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn files_are_copied_together() {
+        let root = tempfile::tempdir().unwrap();
+        let (from, to) = (root.path().join("from"), root.path().join("to"));
+        for folder in ["a", "b"] {
+            fs::create_dir_all(from.join(folder)).unwrap();
+            fs::create_dir_all(to.join(folder)).unwrap();
+            for i in 0..50 {
+                fs::write(from.join(folder).join(i.to_string()), vec![i; 1000]).unwrap();
+            }
+        }
+        fs::write(from.join("large"), vec![7; 9 << 20]).unwrap();
+        let items = scan(&from).unwrap();
+        let files: Vec<_> = items.iter().filter(|i| i.kind == Kind::File).collect();
+        let total = files.iter().map(|i| i.meta.len()).sum();
+
+        let mut last = 0;
+        let made = copy_together(&from, &to, &files, total, &mut |done, _| {
+            assert!(done >= last && done <= total);
+            last = done;
+            ControlFlow::Continue(())
+        });
+        assert_eq!((made.unwrap().len(), last), (101, total));
+        for item in &files {
+            let read = |root| fs::read(item.under(root)).unwrap();
+            assert!(read(&from) == read(&to));
+        }
+
+        let failed = copy_together(&from, &to, &files, total, &mut |_, _| {
+            ControlFlow::Continue(())
+        });
+        assert!(matches!(failed.unwrap_err().why, Why::Exists));
+        let empty = root.path().join("empty");
+        for folder in ["a", "b"] {
+            fs::create_dir_all(empty.join(folder)).unwrap();
+        }
+        let stopped = copy_together(&from, &empty, &files, total, &mut |_, _| {
+            ControlFlow::Break(())
+        });
+        assert!(matches!(stopped.unwrap_err().why, Why::Cancelled));
+    }
 }

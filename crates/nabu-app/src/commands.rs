@@ -15,7 +15,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::args::{Command, Options};
-use crate::{flush, interrupt, window};
+use crate::{flush, interrupt, wildcards, window};
 
 const WHO: &str = "you";
 const NOTHING: u8 = 2;
@@ -34,7 +34,7 @@ pub fn run(command: Command) -> Outcome {
             change(ops, options)
         }
         Command::Trash(paths, options) => {
-            let ops = each(paths, |path| Op::Trash { path })?;
+            let ops = each(chosen(paths)?, |path| Op::Trash { path })?;
             change(ops, options)
         }
         Command::Move(items, to, options) => change(
@@ -353,12 +353,21 @@ fn each(paths: Vec<PathBuf>, op: impl Fn(PathBuf) -> Op) -> Result<Vec<Op>, Stri
     paths.iter().map(|p| here.full(p).map(&op)).collect()
 }
 
+fn chosen(items: Vec<PathBuf>) -> Result<Vec<PathBuf>, String> {
+    if cfg!(windows) {
+        wildcards::expand(items)
+    } else {
+        Ok(items)
+    }
+}
+
 fn pairs(
     items: Vec<PathBuf>,
     to: &Path,
     op: impl Fn(PathBuf, PathBuf) -> Op,
 ) -> Result<Vec<Op>, String> {
     let here = Here::find()?;
+    let items = chosen(items)?;
     let ends_with_slash = to.to_string_lossy().ends_with(std::path::is_separator);
     let into = items.len() > 1 || ends_with_slash || to.is_dir();
     let to = here.full(to)?;

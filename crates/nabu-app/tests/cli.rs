@@ -93,6 +93,21 @@ fn from_the_command_line() {
     assert_eq!(run(&["fly"]).0, 64);
 }
 
+#[cfg(windows)]
+#[test]
+fn patterns_in_windows_terminals() {
+    let home = tempfile::tempdir().unwrap();
+    let home = home.path();
+    for name in ["a.txt", "b.txt", "c.jpg"] {
+        fs::write(home.join(name), name).unwrap();
+    }
+    assert_eq!(nabu(home, &["copy", "*.txt", "texts"], "").0, 0);
+    assert!(home.join("texts/a.txt").exists() && home.join("texts/b.txt").exists());
+    assert!(!home.join("texts/c.jpg").exists());
+    let (code, _, error) = nabu(home, &["trash", "*.png"], "");
+    assert!(code == 1 && error.contains("nothing matches"), "{error}");
+}
+
 #[test]
 fn plans_need_a_yes() {
     let home = tempfile::tempdir().unwrap();
