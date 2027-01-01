@@ -5,6 +5,7 @@ mod guard;
 mod mcp;
 mod proposals;
 mod schema;
+mod selection;
 mod tools;
 
 use std::fs;
@@ -17,7 +18,8 @@ use serde_json::{Value, json};
 pub use guard::{Guard, Level, Share, Shares};
 pub use mcp::serve;
 pub use proposals::{Proposal, Proposals, State, What};
-pub use tools::{Agent, Reply};
+pub use selection::Publisher;
+pub use tools::{Agent, Reply, thumbnail};
 
 /// Is told how far a tool is, and of how much when that is known. Can stop it.
 pub type Watch<'a> = &'a mut dyn FnMut(f64, Option<f64>) -> ControlFlow<()>;

@@ -2,6 +2,7 @@ mod args;
 mod commands;
 mod flush;
 mod interrupt;
+mod window;
 
 use std::process::ExitCode;
 
@@ -9,6 +10,9 @@ use args::Command;
 
 const HELP: &str = "\
 Nabu Files: a file manager for people and agents
+
+nabu [folder or file]                   open the window. The path needs a slash, or use nabu open
+nabu open [folder or file]
 
 nabu list [folder] [--all] [--json]     what is in a folder
 nabu mkdir <folder>...                  create folders
@@ -26,7 +30,7 @@ nabu --mcp                              serve agents over MCP
 nabu --tool [name] [json | -]           run one of the agent tools, or show them all
 
   --dry-run             only show the steps
-  --conflict <choice>   when a name is taken: stop (default), skip, keep-both or replace
+  --conflict <choice>   when a name is taken: stop (default), skip, keep-both, replace or merge
   --yes                 apply without asking
   --level <level>       read, ask (default, changes wait for approval) or auto
   -o <file.jpg>         where --tool read puts the preview of a picture

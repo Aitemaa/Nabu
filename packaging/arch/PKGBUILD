@@ -1,0 +1,30 @@
+# Maintainer: Ignatius Karel <https://github.com/Aitemaa/Nabu>
+pkgname=nabu-files
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="Nabu Files: a native file manager for people and agents"
+arch=('x86_64')
+url="https://github.com/Aitemaa/Nabu"
+license=('MIT')
+depends=('glibc' 'gcc-libs')
+optdepends=(
+    'fontconfig: names in scripts that the built-in font does not have'
+    'xdg-utils: open files in other apps'
+)
+makedepends=('rust' 'cargo')
+source=()
+
+build() {
+    cd "$startdir/../.."
+    cargo build --release -p nabu-app --locked
+}
+
+package() {
+    cd "$startdir/../.."
+    install -Dm755 "target/release/nabu" "$pkgdir/usr/bin/nabu"
+    install -Dm644 "packaging/linux/nabu.desktop" "$pkgdir/usr/share/applications/nabu.desktop"
+    install -Dm644 "assets/icon.svg" "$pkgdir/usr/share/icons/hicolor/scalable/apps/nabu.svg"
+    install -Dm644 "packaging/niri/nabu.kdl" "$pkgdir/usr/share/doc/nabu/niri-nabu.kdl"
+    install -Dm644 "LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+    install -Dm644 "assets/fonts/OFL.txt" "$pkgdir/usr/share/licenses/$pkgname/OFL.txt"
+}

@@ -15,7 +15,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::args::{Command, Options};
-use crate::{flush, interrupt};
+use crate::{flush, interrupt, window};
 
 const WHO: &str = "you";
 const NOTHING: u8 = 2;
@@ -25,6 +25,7 @@ type Outcome = Result<ExitCode, String>;
 pub fn run(command: Command) -> Outcome {
     match command {
         Command::Help | Command::Version => Ok(ExitCode::SUCCESS),
+        Command::Open(at) => window::run(at.as_deref()).map(|()| ExitCode::SUCCESS),
         Command::List { folder, all, json } => show_folder(&folder, all, json),
         Command::History { json } => show_history(json),
         Command::Undo(id) => undo(id),
@@ -243,7 +244,7 @@ fn approve(id: Option<String>) -> Outcome {
         return Ok(NOTHING.into());
     }
     let guard = Guard::load(&folders)?;
-    let answer = proposals.approve(&id, &Engine::of(&folders), &guard, &mut progress())?;
+    let answer = proposals.approve(&id, &[], &Engine::of(&folders), &guard, &mut progress())?;
     clear_progress();
     let done = match answer {
         Answer::Done(done) => done,

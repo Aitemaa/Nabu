@@ -91,9 +91,9 @@ pub fn tools() -> Value {
                     },
                 },
                 "on_conflict": {
-                    "enum": ["stop", "skip", "keep_both", "replace"],
+                    "enum": ["stop", "skip", "keep_both", "replace", "merge"],
                     "default": "stop",
-                    "description": "When a name is taken. keep_both adds a number, replace trashes the old item",
+                    "description": "When a name is taken. keep_both adds a number, replace trashes the old item, merge puts two folders together",
                 },
                 "only_preview": {"type": "boolean", "default": false, "description": "Only show the exact steps"},
             }),
@@ -113,6 +113,15 @@ pub fn tools() -> Value {
             "Puts back a batch that an agent made, by default the last one. Needs approval like any change.",
             false,
             json!({"batch": {"type": "string", "description": "From the result of propose_changes"}}),
+            &[],
+        ),
+        tool(
+            "get_selection",
+            "See what the user selected",
+            "The folder that is open in Nabu's window and the items selected in it, when the folder is shared. \
+             Use it when the user says \"these files\" or \"this folder\".",
+            true,
+            json!({}),
             &[],
         ),
     ])

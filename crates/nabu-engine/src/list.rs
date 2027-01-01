@@ -67,6 +67,13 @@ fn look(items: &[DirEntry]) -> Vec<Entry> {
     items.iter().filter_map(entry).collect()
 }
 
+impl Entry {
+    /// `None` when it disappeared in the meantime.
+    pub fn of(item: &DirEntry) -> Option<Self> {
+        entry(item)
+    }
+}
+
 fn entry(item: &DirEntry) -> Option<Entry> {
     let meta = item.metadata().ok()?;
     let kind = Kind::of(&meta);

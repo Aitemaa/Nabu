@@ -1,8 +1,9 @@
 //! Changes that agents proposed, one file each, until the user decides.
 
+use std::collections::HashSet;
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use nabu_engine::{Conflict, Engine, Folders, Op, Plan, Prepared, Progress};
@@ -67,6 +68,9 @@ pub struct Outcome {
     pub done: usize,
     /// What went wrong after some of the changes were made.
     pub problems: Vec<String>,
+    /// How many steps the user took out before approving.
+    #[serde(default)]
+    pub left_out: usize,
 }
 
 pub type Progressing<'a> = &'a mut dyn FnMut(Progress) -> std::ops::ControlFlow<()>;
@@ -118,7 +122,13 @@ impl Proposals {
     }
 
     pub fn get(&self, id: &str) -> Result<Proposal, String> {
-        self.read(&self.open(id)?, id)
+        self.read(&self.open(id, false)?, id)
+    }
+
+    /// Where they are stored, to watch for new ones.
+    pub fn folder(&self) -> Result<&Path, String> {
+        make_private(&self.folder).map_err(problem)?;
+        Ok(&self.folder)
     }
 
     /// Those that wait for the user, oldest first. Forgets the ones from before yesterday.
@@ -153,9 +163,11 @@ impl Proposals {
     }
 
     /// Makes the changes, but only when they still lead to exactly the steps that were shown.
+    /// Steps at the positions in `left_out` are not done.
     pub fn approve(
         &self,
         id: &str,
+        left_out: &[usize],
         engine: &Engine,
         guard: &Guard,
         watch: Progressing,
@@ -163,7 +175,7 @@ impl Proposals {
         let (mut file, mut proposal) = self.claim(id)?;
         proposal.state = State::Running;
         store(&mut file, &proposal)?;
-        proposal.state = match run(&proposal, engine, guard, watch) {
+        proposal.state = match run(&proposal, left_out, engine, guard, watch) {
             Ok(outcome) => State::Done(outcome),
             Err(text) => State::Failed(text),
         };
@@ -173,7 +185,7 @@ impl Proposals {
 
     /// Opens a waiting proposal so that nobody else can decide about it.
     fn claim(&self, id: &str) -> Result<(File, Proposal), String> {
-        let file = self.open(id)?;
+        let file = self.open(id, true)?;
         if file.try_lock().is_err() {
             return Err(format!("{id} is being applied right now"));
         }
@@ -184,12 +196,12 @@ impl Proposals {
         }
     }
 
-    fn open(&self, id: &str) -> Result<File, String> {
+    fn open(&self, id: &str, write: bool) -> Result<File, String> {
         let none = || format!("there is no proposal {id}. They are kept for a day");
         if id.is_empty() || !id.bytes().all(|b| b.is_ascii_alphanumeric()) {
             return Err(none());
         }
-        let file = File::options().read(true).write(true).open(self.file(id));
+        let file = File::options().read(true).write(write).open(self.file(id));
         file.map_err(|e| match e.kind() {
             io::ErrorKind::NotFound => none(),
             _ => problem(e),
@@ -210,24 +222,34 @@ impl Proposals {
 
 fn run(
     proposal: &Proposal,
+    left_out: &[usize],
     engine: &Engine,
     guard: &Guard,
     watch: Progressing,
 ) -> Result<Outcome, String> {
     match &proposal.what {
         What::Change { title, steps } => {
-            guard.level_for(steps)?;
+            let left_out: HashSet<&usize> = left_out.iter().collect();
+            let kept = steps.iter().enumerate();
+            let kept = kept.filter(|(i, _)| !left_out.contains(i));
+            let kept: Vec<Op> = kept.map(|(_, step)| step.clone()).collect();
+            guard.level_for(&kept)?;
             let prepared = engine.prepare(&Plan {
                 title: title.clone(),
                 on_conflict: Conflict::Stop,
-                ops: steps.clone(),
+                ops: kept.clone(),
             });
-            if !prepared.problems.is_empty() || prepared.steps != *steps {
+            if !prepared.problems.is_empty() || prepared.steps != kept {
                 return Err(
                     "the files changed since this was proposed, so nothing was done".into(),
                 );
             }
-            apply(engine, prepared, &proposal.who, watch)
+            let mut outcome = apply(engine, prepared, &proposal.who, watch)?;
+            outcome.left_out = steps.len() - kept.len();
+            Ok(outcome)
+        }
+        What::Undo { .. } if !left_out.is_empty() => {
+            Err("a batch can only be put back as a whole".into())
         }
         What::Undo { batch, steps, .. } => {
             guard.level_for(&backwards(steps))?;
@@ -255,6 +277,7 @@ pub fn apply(
         batch: report.id,
         done: report.done,
         problems,
+        left_out: 0,
     })
 }
 
@@ -265,6 +288,7 @@ pub fn undo(engine: &Engine, batch: &str, watch: Progressing) -> Result<Outcome,
         batch: undone.id,
         done: undone.done,
         problems: undone.left.iter().map(ToString::to_string).collect(),
+        left_out: 0,
     })
 }
 

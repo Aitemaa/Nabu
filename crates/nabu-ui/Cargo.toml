@@ -1,0 +1,21 @@
+[package]
+name = "nabu-ui"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "What Nabu's window shows and how it reacts, without touching the disk"
+
+[dependencies]
+ab_glyph = "0.2"
+nabu-engine.workspace = true
+tiny-skia = { version = "0.12", default-features = false, features = ["std", "simd"] }
+
+[dev-dependencies]
+tiny-skia = { version = "0.12", default-features = false, features = ["png-format"] }
+
+[lints]
+workspace = true

@@ -5,6 +5,7 @@ mod search;
 mod usage;
 mod walk;
 
+pub use look::thumbnail;
 use nabu_engine::{Engine, Folders};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
@@ -70,6 +71,7 @@ impl Agent {
             "find_duplicates" => duplicates::find(&guard, &parse(input)?, watch),
             "propose_changes" => self.propose(&guard, parse(input)?, watch),
             "check_proposal" => self.check(&parse(input)?),
+            "get_selection" => look::selection(&guard, &self.folders),
             "undo" => self.undo(&guard, &parse(input)?, watch),
             _ => Err(format!("unknown tool {name}")),
         }

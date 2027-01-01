@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=Nabu Files
+GenericName=File Manager
+Comment=Files for people and agents, where everything can be undone
+Exec=nabu open %f
+Icon=nabu
+Terminal=false
+Categories=System;FileTools;FileManager;
+MimeType=inode/directory;
+StartupNotify=false
+StartupWMClass=nabu
+Keywords=files;folders;explorer;manager;nabu;
