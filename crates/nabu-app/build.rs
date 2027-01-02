@@ -6,6 +6,13 @@ fn main() {
     if std::env::var_os("CARGO_CFG_WINDOWS").is_some() {
         embed();
     }
+    if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+        // Most commands need none of these, and loading them takes time at every start.
+        for library in ["combase", "dwmapi", "gdi32", "ole32", "shell32", "user32"] {
+            println!("cargo:rustc-link-arg-bins=/DELAYLOAD:{library}.dll");
+        }
+        println!("cargo:rustc-link-arg-bins=delayimp.lib");
+    }
 }
 
 #[cfg(windows)]

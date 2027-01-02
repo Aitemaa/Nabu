@@ -59,6 +59,8 @@ pub struct Found {
     pub kind: Kind,
     /// Where it is on the disk right now, unless the plan creates it.
     pub now: Option<PathBuf>,
+    /// Whether an earlier step of the plan brings it here.
+    pub moved: bool,
 }
 
 #[derive(Default)]
@@ -85,23 +87,35 @@ struct Hashes {
 #[derive(Default)]
 struct Listing {
     asked: usize,
-    names: Option<HashMap<OsString, Kind>>,
+    /// By their key, with the name on the disk when that is different.
+    names: Option<HashMap<OsString, (Kind, Option<OsString>)>>,
 }
 
 impl Listing {
     const WORTH_IT: usize = 32;
     const MOST: usize = 200_000;
 
-    fn read(folder: &Path) -> Option<HashMap<OsString, Kind>> {
+    fn read(folder: &Path) -> Option<HashMap<OsString, (Kind, Option<OsString>)>> {
         let mut names = HashMap::new();
         for entry in fs::read_dir(folder).ok()? {
             let entry = entry.ok()?;
-            names.insert(entry.file_name(), Kind::of_type(entry.file_type().ok()?));
-            if names.len() > Self::MOST {
+            let kind = Kind::of_type(entry.file_type().ok()?);
+            let name = entry.file_name();
+            let key = key(Path::new(&name)).into_owned();
+            let name = (name != key).then_some(name);
+            // Some Windows folders tell upper and lower case apart.
+            if names.insert(key, (kind, name)).is_some() || names.len() > Self::MOST {
                 return None;
             }
         }
         Some(names)
+    }
+
+    /// Whether a name that is not listed cannot be another way to write one that is.
+    fn is_sure(name: &OsStr) -> bool {
+        let plain = |b: &u8| b.is_ascii_alphanumeric() || b" ._-()".contains(b);
+        let name = name.as_encoded_bytes();
+        cfg!(unix) || (name.iter().all(plain) && !matches!(name.last(), Some(b'.' | b' ')))
     }
 }
 
@@ -189,7 +203,9 @@ impl View {
                 }
             }
             let Some((change, folder)) = latest else {
-                return self.on_disk(path.into_owned());
+                let moved = before != usize::MAX;
+                let found = self.on_disk(path.into_owned())?;
+                return Ok(found.map(|found| Found { moved, ..found }));
             };
             match &change.effect {
                 Effect::Gone => return Ok(None),
@@ -197,6 +213,7 @@ impl View {
                     return Ok((folder.as_os_str().len() == whole).then_some(Found {
                         kind: Kind::Folder,
                         now: None,
+                        moved: false,
                     }));
                 }
                 Effect::From(source) => {
@@ -240,9 +257,7 @@ impl View {
     }
 
     fn on_disk(&mut self, path: PathBuf) -> Result<Option<Found>, Error> {
-        if cfg!(unix)
-            && let Some((folder, name)) = split(&path)
-        {
+        if let Some((folder, name)) = split(&path) {
             if !self.folders.contains_key(folder.as_os_str()) {
                 let folder = folder.as_os_str().to_os_string();
                 self.folders.insert(folder, Listing::default());
@@ -253,17 +268,31 @@ impl View {
                     listing.names = Listing::read(folder);
                 }
                 if let Some(names) = &listing.names {
-                    return Ok(names.get(name).map(|kind| Found {
-                        kind: *kind,
-                        now: Some(path),
-                    }));
+                    let key = key(Path::new(name));
+                    if let Some((kind, real)) = names.get(&*key) {
+                        let real = real.as_deref().unwrap_or(&key);
+                        let now = if real == name {
+                            path
+                        } else {
+                            folder.join(real)
+                        };
+                        return Ok(Some(Found {
+                            kind: *kind,
+                            now: Some(now),
+                            moved: false,
+                        }));
+                    }
+                    if Listing::is_sure(name) {
+                        return Ok(None);
+                    }
                 }
             }
         }
         match fs::symlink_metadata(&path) {
             Ok(meta) => Ok(Some(Found {
                 kind: Kind::of(&meta),
-                now: Some(path),
+                now: Some(files::spelled(path)),
+                moved: false,
             })),
             Err(e) if missing(&e) => Ok(None),
             Err(e) => Err(Error::io(path, e)),

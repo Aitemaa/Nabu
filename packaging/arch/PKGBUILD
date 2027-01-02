@@ -1,6 +1,6 @@
 # Maintainer: Ignatius Karel <https://github.com/Aitemaa/Nabu>
 pkgname=nabu-files
-pkgver=0.1.0
+pkgver=0.1.1
 pkgrel=1
 pkgdesc="Nabu Files: a native file manager for people and agents"
 arch=('x86_64')

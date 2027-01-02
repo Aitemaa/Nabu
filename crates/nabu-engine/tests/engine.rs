@@ -404,6 +404,31 @@ fn cancelling_leaves_no_half_copy() {
 }
 
 #[test]
+fn large_files() {
+    let disk = Disk::new();
+    fs::write(disk.at("large"), vec![7; 50 << 20]).unwrap();
+    let mut seen = Vec::new();
+    let prepared = disk.prepare(Conflict::Stop, vec![disk.cp("large", "copy")]);
+    let report = disk.engine.apply(prepared, "tester", &mut |p| {
+        seen.push(p.bytes);
+        Continue(())
+    });
+    assert!(report.unwrap().failed.is_none());
+    assert!(seen.is_sorted(), "{seen:?}");
+    assert!(fs::read(disk.at("large")).unwrap() == fs::read(disk.at("copy")).unwrap());
+
+    let prepared = disk.prepare(Conflict::Stop, vec![disk.cp("large", "stopped")]);
+    let report = disk.engine.apply(prepared, "tester", &mut |p| {
+        if p.bytes > 0 { Break(()) } else { Continue(()) }
+    });
+    // A drive that shares the data instead of copying it can be done before it is stopped.
+    if let Some(failed) = report.unwrap().failed {
+        assert!(matches!(failed.why, Why::Cancelled), "{failed}");
+        assert!(!disk.there("stopped"));
+    }
+}
+
+#[test]
 fn a_crash_is_understood() {
     let disk = Disk::new();
     disk.write("a", "a");
@@ -505,6 +530,103 @@ fn a_folder_that_changes_during_a_copy_is_noticed() {
                 .any(|e| e.file_name().to_string_lossy().ends_with(".part"))
         );
     }
+}
+
+#[test]
+fn folders_with_many_files() {
+    let disk = Disk::new();
+    for folder in ["d/a", "d/b", "d/b/c"] {
+        for i in 0..150 {
+            disk.write(&format!("{folder}/{i}.txt"), &format!("{folder} {i}"));
+        }
+    }
+    let before = disk.all();
+    let copied = disk.apply(Conflict::Stop, vec![disk.cp("d", "copy")]);
+    for folder in ["a", "b", "b/c"] {
+        let (from, to) = (disk.at("d").join(folder), disk.at("copy").join(folder));
+        let time = |path: &Path| fs::metadata(path).unwrap().modified().unwrap();
+        assert_eq!(time(&from), time(&to));
+        for i in 0..150 {
+            let read = |path: &Path| fs::read(path.join(format!("{i}.txt"))).unwrap();
+            assert_eq!(read(&from), read(&to));
+        }
+    }
+    let trashed = disk.apply(Conflict::Stop, vec![disk.rm("d"), disk.rm("copy/a/1.txt")]);
+    assert!(!disk.there("d") && !disk.there("copy/a/1.txt"));
+    assert!(disk.undo(&trashed.id).is_empty());
+    assert!(disk.undo(&copied.id).is_empty());
+    assert_eq!(disk.all(), before);
+}
+
+#[cfg(windows)]
+#[test]
+fn names_come_back_as_they_were() {
+    let disk = Disk::new();
+    for i in 0..40 {
+        disk.write(&format!("Photo {i}.JPG"), "x");
+    }
+    let before = disk.all();
+    let moves = (0..40).map(|i| disk.mv(&format!("photo {i}.jpg"), &format!("new/{i}.jpg")));
+    let report = disk.apply(Conflict::Stop, moves.collect());
+    assert!(disk.undo(&report.id).is_empty());
+    assert_eq!(disk.all(), before);
+    disk.write("other.jpg", "other");
+    let taken = disk.all();
+    let replaced = disk.apply(Conflict::Replace, vec![disk.mv("other.jpg", "PHOTO 1.jpg")]);
+    assert!(disk.undo(&replaced.id).is_empty());
+    assert_eq!(disk.all(), taken);
+    fs::remove_file(disk.at("other.jpg")).unwrap();
+    let itself = disk.prepare(
+        Conflict::Replace,
+        vec![disk.cp("Photo 2.JPG", "photo 2.jpg")],
+    );
+    assert!(matches!(itself.problems[0].error.why, Why::Exists));
+    let trash = (0..40).map(|i| disk.rm(&format!("PHOTO {i}.jpg")));
+    let report = disk.apply(Conflict::Stop, trash.collect());
+    assert!(disk.undo(&report.id).is_empty());
+    assert_eq!(disk.all(), before);
+}
+
+/// Read-only is 1 and hidden is 2.
+#[cfg(windows)]
+fn attributes(path: &Path) -> u32 {
+    use std::os::windows::fs::MetadataExt;
+    fs::symlink_metadata(path).unwrap().file_attributes() & 3
+}
+
+#[cfg(windows)]
+#[test]
+fn folders_keep_their_attributes() {
+    let disk = Disk::new();
+    disk.write("d/hidden/a.txt", "a");
+    disk.write("d/b.txt", "b");
+    for (path, marks) in [("d/b.txt", &["+R"][..]), ("d/hidden", &["+H", "+R"])] {
+        let mut attrib = std::process::Command::new("attrib");
+        let path = disk.at(path).to_string_lossy().replace('/', r"\");
+        assert!(attrib.args(marks).arg(path).status().unwrap().success());
+    }
+    let before = disk.all();
+    assert_eq!(attributes(&disk.at("d/hidden")), 3);
+    let copied = disk.apply(Conflict::Stop, vec![disk.cp("d", "copy")]);
+    assert_eq!(attributes(&disk.at("copy/hidden")), 3);
+    assert!(disk.undo(&copied.id).is_empty());
+
+    // The build machines have a second drive.
+    let Ok(other) = tempfile::tempdir_in(r"D:\") else {
+        return;
+    };
+    let (from, to) = (disk.at("d"), other.path().join("d"));
+    let op = Op::Move {
+        from,
+        to: to.clone(),
+    };
+    let moved = disk.apply(Conflict::Stop, vec![op]);
+    assert!(!disk.there("d"));
+    assert_eq!(attributes(&to.join("hidden")), 3);
+    assert_eq!(attributes(&to.join("b.txt")), 1);
+    assert!(disk.undo(&moved.id).is_empty());
+    assert_eq!(attributes(&disk.at("d/hidden")), 3);
+    assert_eq!(disk.all(), before);
 }
 
 #[cfg(windows)]

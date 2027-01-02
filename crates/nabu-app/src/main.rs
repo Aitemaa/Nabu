@@ -2,6 +2,7 @@ mod args;
 mod commands;
 mod flush;
 mod interrupt;
+mod wildcards;
 mod window;
 
 use std::process::ExitCode;

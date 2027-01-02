@@ -157,13 +157,11 @@ impl Draft<'_> {
                 self.make_folder(path)
             }
             Op::Trash { path } => {
-                let path = self.view.resolve(path)?;
-                self.kind(&path)?;
+                let (path, _) = self.source(path)?;
                 self.trash(path)
             }
             Op::Move { from, to } => {
-                let (from, to) = (self.view.resolve(from)?, self.view.resolve(to)?);
-                let kind = self.kind(&from)?;
+                let ((from, kind), to) = (self.source(from)?, self.view.resolve(to)?);
                 if from == to {
                     self.note(&from, "is already there");
                     return Ok(());
@@ -184,8 +182,7 @@ impl Draft<'_> {
                 Ok(())
             }
             Op::Copy { from, to } => {
-                let (from, to) = (self.view.resolve(from)?, self.view.resolve(to)?);
-                let kind = self.kind(&from)?;
+                let ((from, kind), to) = (self.source(from)?, self.view.resolve(to)?);
                 if kind == Kind::Special {
                     return Err(Error::new(from, Why::Special));
                 }
@@ -274,10 +271,15 @@ impl Draft<'_> {
                 }
                 unreachable!("a folder cannot hold every number")
             }
-            Conflict::Replace if from == to => Err(Error::new(to, Why::Exists)),
-            Conflict::Replace if inside(from, &to) => Err(Error::new(to, Why::InsideReplaced)),
             Conflict::Replace => {
-                self.trash(to.clone())?;
+                let (taken, _) = self.source(&to)?;
+                if from == taken {
+                    return Err(Error::new(to, Why::Exists));
+                }
+                if inside(from, &taken) {
+                    return Err(Error::new(to, Why::InsideReplaced));
+                }
+                self.trash(taken)?;
                 Ok(Some(to))
             }
         }
@@ -325,9 +327,16 @@ impl Draft<'_> {
         Ok(())
     }
 
-    fn kind(&mut self, path: &Path) -> Result<Kind, Error> {
-        let found = self.view.find(path)?;
-        Ok(found.ok_or_else(|| Error::new(path, Why::NotFound))?.kind)
+    /// The resolved path of an existing item, with its name as it is on the disk.
+    fn source(&mut self, path: &Path) -> Result<(PathBuf, Kind), Error> {
+        let path = self.view.resolve(path)?;
+        match self.view.find(&path)? {
+            None => Err(Error::new(path, Why::NotFound)),
+            Some(found) => Ok(match found.now {
+                Some(now) if !found.moved => (now, found.kind),
+                _ => (path, found.kind),
+            }),
+        }
     }
 
     fn is_folder(&mut self, path: &Path) -> Result<bool, Error> {
@@ -336,7 +345,7 @@ impl Draft<'_> {
             Some(found) => match (found.kind, found.now) {
                 // Writing through a link that the plan moves would end up somewhere not shown.
                 (Kind::Link, Some(now)) => {
-                    now == path && fs::metadata(now).is_ok_and(|m| m.is_dir())
+                    !found.moved && fs::metadata(now).is_ok_and(|m| m.is_dir())
                 }
                 (kind, _) => kind == Kind::Folder,
             },

@@ -97,7 +97,7 @@ Refused: full paths missing, `..`, a folder into itself, names the system does n
 ### 5.4 Trash
 
 - **Linux:** the freedesktop.org trash, shared with other file managers, including the one on each drive.
-- **Windows:** the Recycle Bin. Drives without one are refused, never deleted from for good.
+- **Windows:** the Recycle Bin. Drives without one are refused, never deleted from for good. Nabu puts items in the bin itself, because the shell takes long for each one. The shell still does it when the bin does not exist yet, for files that are only in the cloud, and when moving the item fails.
 
 ## 6. Agents
 
@@ -198,6 +198,7 @@ No folder is shared at first. The user shares folders in the window or with `nab
 - On Linux, extended attributes and hard links between copied files are not kept.
 - The history grows without a limit, and trashed items can be emptied elsewhere. Undo then says they are gone.
 - On Windows, paths over 259 characters cannot go to the Recycle Bin and are refused.
+- On Windows, Nabu does not look at the size limit of the Recycle Bin or at the setting to delete files at once, because it never deletes for good. When the bin is over its limit, Windows can remove the oldest items the next time something is deleted in File Explorer.
 - Previews are made from JPEG, PNG and WebP only.
 - Secrets are recognised by their names, so a key in a file called `notes.txt` is not.
 - If Nabu is killed during a copy, a hidden `.nabu-*.part` file can stay behind.
